@@ -790,11 +790,7 @@ public:
     {
       return false;
     }
-    bool success = inner.try_dequeue(result);
-    AE_UNUSED(result);
-    assert(success);
-    AE_UNUSED(success);
-    return true;
+    return inner.try_dequeue(result);
   }
 
 #if __cplusplus > 199711L || _MSC_VER >= 1700

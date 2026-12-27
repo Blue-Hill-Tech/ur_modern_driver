@@ -127,11 +127,19 @@ install(DIRECTORY include/${PROJECT_NAME}/
 
 
 if (CATKIN_ENABLE_TESTING)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Keep the controlled clock and semaphore local to the queue tests.
+    catkin_add_gtest(ur_packet_queue_test tests/packet_queue.cpp tests/main.cpp)
+    if(TARGET ur_packet_queue_test)
+      target_link_libraries(ur_packet_queue_test -Wl,--wrap=clock_gettime -Wl,--wrap=sem_timedwait)
+    endif()
+  endif()
+
   set(${PROJECT_NAME}_TEST_SOURCES
     tests/ur/master_board.cpp
     tests/ur/robot_mode.cpp
     tests/ur/rt_state.cpp)
 
   catkin_add_gtest(ur_modern_driver_test ${${PROJECT_NAME}_SOURCES} ${${PROJECT_NAME}_TEST_SOURCES} tests/main.cpp)
-  target_link_libraries(ur_modern_driver_test ur_hardware_interface ${catkin_LIBRARIES})
+  target_link_libraries(ur_modern_driver_test ur_hardware_interface ${catkin_LIBRARIES} ${ur_rtde_LIBRARIES})
 endif()
