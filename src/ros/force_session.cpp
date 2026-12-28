@@ -98,6 +98,7 @@ Session::Session(ActionServer& server, RTDETrajectoryFollower& follower, URScrip
     if (!profiles_.emplace(p.action, p).second) throw std::invalid_argument("Duplicate force profile");
   }
   sequence_ = ros::WallTime::now().toNSec();
+  server_.stop_pilot_trajectory = [this] { stopPilotTrajectory(); };
   server_.allow_after_force = [this](const Six& q) { return allowTrajectory(q); };
   status_ = nh_.advertise<Message>("ur_driver/force_status", 10);
   requests_ = nh_.subscribe("ur_driver/force_request", 10, &Session::receive, this);

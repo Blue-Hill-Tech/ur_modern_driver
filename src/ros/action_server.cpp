@@ -127,6 +127,14 @@ void ActionServer::onCancel(GoalHandle gh)
   // wait for goal to be interrupted
   std::lock_guard<std::mutex> lock(tj_mutex_);
 
+  // The follower exits its servo loop on interrupt. Do not leave its last
+  // target active on a pilot hold. No worker or force session owns RTDE here.
+  if (stop_pilot_trajectory && !force_turn::gate().reserved &&
+      force_turn::Marker("pilot").blocked() && force_turn::Marker("application").blocked())
+  {
+    has_goal_ = false;
+    stop_pilot_trajectory();
+  }
   Result res;
   res.error_code = -100;
   res.error_string = "Goal cancelled by client";

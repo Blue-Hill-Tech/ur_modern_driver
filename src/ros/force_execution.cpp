@@ -270,6 +270,15 @@ void Execution::fail(const char* reason)
   respond(Message::FAILED);
 }
 
+void Execution::stopPilotTrajectory()
+{
+  if (phase_ != IDLE) return;  // Active turns use their own stop and verification.
+  phase_ = FAULT;
+  try { if (settle()) return; } catch (...) {}
+  std::fputs("Pilot trajectory stop unconfirmed. Requesting program stop.\n", stderr);
+  try { emergencyStop(); } catch (...) { std::fputs("Dashboard stop unconfirmed\n", stderr); }
+}
+
 void Execution::shutdown() { fail("Driver shutdown"); }
 void Execution::pause() { fail("Driver pause"); }
 }  // namespace force_turn

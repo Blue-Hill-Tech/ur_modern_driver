@@ -23,6 +23,7 @@ public:
   void request(const Message::ConstPtr& req);
   void tick();
   void pause();
+  void stopPilotTrajectory();
   bool allowTrajectory(const Six& q);
 
 protected:

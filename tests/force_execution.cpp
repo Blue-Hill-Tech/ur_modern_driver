@@ -33,7 +33,13 @@ public:
   bool alive() const override { return true; }
   void publish(const Message& msg) override { last = msg; }
   bool reserve() override { return gate().reserved = fault != "busy"; }
-  bool settle() override { return true; }
+  int settles = 0;
+  bool settle() override
+  {
+    ++settles;
+    if (fault == "settle_throw") throw std::runtime_error("test");
+    return fault != "settle";
+  }
   bool arm() override { return fault != "watchdog"; }
   bool startForce(const Six&, const Profile&) override
   {
@@ -146,6 +152,21 @@ TEST_F(ForceExecution, RetryReservationAndAllowSlowRestoreAfterConfirmedStop)
   sim.cmd.state = Message::PREPARE;
   sim.send();
   EXPECT_FALSE(gate().reserved);
+}
+
+TEST_F(ForceExecution, PilotCancellationStopsOrdinaryServoAndCannotRearm)
+{
+  for (auto fault : {"", "settle", "settle_throw"})
+  {
+    Sim sim(dir);
+    sim.fault = fault;
+    sim.stopPilotTrajectory();
+    sim.send();
+    EXPECT_EQ(1, sim.settles);
+    EXPECT_EQ(sim.fault.empty() ? 0 : 1, sim.emergency);
+    EXPECT_EQ(0, sim.starts);
+    EXPECT_FALSE(gate().reserved);
+  }
 }
 
 TEST_F(ForceExecution, OnlyLocalTurnMayReserve)

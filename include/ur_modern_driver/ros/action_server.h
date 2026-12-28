@@ -98,6 +98,7 @@ public:
     return true;
   }
   std::function<bool(const std::array<double, 6>&)> allow_after_force;
+  std::function<void()> stop_pilot_trajectory;
 
   void start();
   virtual void onRobotStateChange(RobotState state);
