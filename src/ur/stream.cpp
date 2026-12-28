@@ -34,29 +34,32 @@ bool URStream::read(uint8_t* buf, size_t buf_len, size_t& total)
 {
   std::lock_guard<std::mutex> lock(read_mutex_);
 
-  bool initial = true;
-  uint8_t* buf_pos = buf;
-  size_t remainder = sizeof(int32_t);
-  size_t read = 0;
+  // A reconnect discards any bytes left over from the previous stream.
+  total = 0;
+  const size_t header_size = sizeof(int32_t);
+  if (buf_len < header_size)
+    return false;
 
-  while (remainder > 0 && TCPSocket::read(buf_pos, remainder, read))
+  size_t expected = header_size;
+  while (total < expected)
   {
+    size_t read = 0;
+    if (!TCPSocket::read(buf + total, expected - total, read))
+      return false;
     TCPSocket::setOptions(getSocketFD());
-    if (initial)
-    {
-      remainder = be32toh(*(reinterpret_cast<int32_t*>(buf)));
-      if (remainder >= (buf_len - sizeof(int32_t)))
-      {
-        LOG_ERROR("Packet size %zd is larger than buffer %zu, discarding.", remainder, buf_len);
-        return false;
-      }
-      initial = false;
-    }
-
     total += read;
-    buf_pos += read;
-    remainder -= read;
-  }
+    // TCP may split even the length field across several reads.
+    if (total != header_size)
+      continue;
 
-  return remainder == 0;
+    uint32_t length;
+    std::memcpy(&length, buf, sizeof(length));
+    expected = be32toh(length);
+    if (expected <= header_size || expected > buf_len)
+    {
+      LOG_ERROR("Invalid packet size %zu for buffer %zu, discarding.", expected, buf_len);
+      return false;
+    }
+  }
+  return true;
 }
