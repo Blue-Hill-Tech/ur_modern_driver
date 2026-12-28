@@ -584,7 +584,7 @@ public:
     {
       rc = sem_trywait(&m_sema);
     } while (rc == -1 && errno == EINTR);
-    return !(rc == -1 && errno == EAGAIN);
+    return rc == 0;
   }
 
   bool timed_wait(std::uint64_t usecs)
@@ -592,12 +592,12 @@ public:
     struct timespec ts;
     const int usecs_in_1_sec = 1000000;
     const int nsecs_in_1_sec = 1000000000;
-    clock_gettime(CLOCK_REALTIME, &ts);
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0)
+      return false;
     ts.tv_sec += usecs / usecs_in_1_sec;
     ts.tv_nsec += (usecs % usecs_in_1_sec) * 1000;
-    // sem_timedwait bombs if you have more than 1e9 in tv_nsec
-    // so we have to clean things up before passing it in
-    if (ts.tv_nsec > nsecs_in_1_sec)
+    // POSIX requires tv_nsec in [0, 1000000000), including at an exact second rollover.
+    if (ts.tv_nsec >= nsecs_in_1_sec)
     {
       ts.tv_nsec -= nsecs_in_1_sec;
       ++ts.tv_sec;
@@ -608,7 +608,7 @@ public:
     {
       rc = sem_timedwait(&m_sema, &ts);
     } while (rc == -1 && errno == EINTR);
-    return !(rc == -1 && errno == ETIMEDOUT);
+    return rc == 0;
   }
 
   void signal()
