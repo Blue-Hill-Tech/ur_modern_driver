@@ -109,6 +109,11 @@ void ActionServer::onGoal(GoalHandle gh)
 
   LOG_INFO("Received new goal");
 
+  if (force_turn::gate().blocked())
+  {
+    gh.setRejected(res, "Motion inhibited by force session");
+    return;
+  }
   if (!validate(gh, res) || !try_execute(gh, res))
   {
     LOG_WARN("Goal error: %s", res.error_string.c_str());
@@ -242,6 +247,18 @@ bool ActionServer::try_execute(GoalHandle& gh, Result& res)
   {
     res.error_string = "Internal error";
     return false;
+  }
+  if (allow_after_force)
+  {
+    const auto& t = gh.getGoal()->trajectory;
+    if (t.joint_names.size() != 6 || t.joint_names != joint_names_) return false;
+    std::array<double, 6> first;
+    std::copy_n(t.points.front().positions.begin(), 6, first.begin());
+    if (!allow_after_force(first))
+    {
+      res.error_string = "Trajectory does not match measured joints after force motion";
+      return false;
+    }
   }
   if (!tj_mutex_.try_lock())
   {

@@ -1,0 +1,134 @@
+#include "ur_modern_driver/ros/force_turn.h"
+#include <algorithm>
+#include <cmath>
+
+namespace force_turn
+{
+namespace
+{
+bool bounded(double x, double low, double high)
+{
+  return std::isfinite(x) && x >= low && x <= high;
+}
+
+bool within(const Six& values, double limit)
+{
+  for (double x : values)
+    if (!bounded(x, -limit, limit)) return false;
+  return true;
+}
+
+bool jointWindow(const Profile& p, const Sample& s, double radius)
+{
+  for (size_t i = 0; i < 6; ++i)
+    if (std::abs(s.q[i] - p.joints[i]) > radius) return false;
+  return std::abs(std::sin(s.q[2])) > 0.15 && std::abs(std::sin(s.q[4])) > 0.15;
+}
+
+double yaw(const Pose& pose)
+{
+  return std::atan2(pose.linear()(1, 0), pose.linear()(0, 0));
+}
+}
+
+Pose transform(const Six& tcp)
+{
+  Pose pose = Pose::Identity();
+  pose.translation() = Eigen::Vector3d(tcp[0], tcp[1], tcp[2]);
+  Eigen::Vector3d r(tcp[3], tcp[4], tcp[5]);
+  if (r.norm() > 1e-12) pose.linear() = Eigen::AngleAxisd(r.norm(), r.normalized()).toRotationMatrix();
+  return pose;
+}
+
+Six vector(const Pose& pose)
+{
+  const Eigen::AngleAxisd rotation(pose.linear());
+  const Eigen::Vector3d r = rotation.axis() * rotation.angle();
+  return {{pose.translation().x(), pose.translation().y(), pose.translation().z(), r.x(), r.y(), r.z()}};
+}
+
+// Software ceilings reject malformed profiles. Commission narrower operating limits per fixture.
+bool Profile::valid() const
+{
+  if (action <= 0 || name.empty() || name.size() > 64 || !within(entry, 6.3) ||
+      !within(offset, 6.3) || !within(joints, 6.3)) return false;
+  const double radius = transform(offset).inverse().translation().head<2>().norm();
+  for (double q : joints)
+    if (std::abs(q) + joint_range >= 2 * M_PI) return false;
+  if (std::abs(std::sin(joints[2])) <= 0.15 || std::abs(std::sin(joints[4])) <= 0.15) return false;
+  return transform(entry).translation().norm() < 2 && transform(offset).translation().norm() < 0.6 &&
+         bounded(radius, 0.01, 0.5) && bounded(std::abs(torque), 0.01, 10) &&
+         bounded(speed, 0.01, 0.8) && bounded(linear, 1.1 * radius * speed, 0.25) &&
+         bounded(radial, 0.0001, 0.015) && bounded(axial, 0.0001, 0.02) &&
+         bounded(tilt, 0.001, 0.1) && bounded(entry_yaw, 0.001, 0.3) &&
+         bounded(timeout, 0.5, 8) && bounded(dwell, 0.1, 1) &&
+         bounded(travel, 0.01, 1.2) && bounded(ceiling, 0.02, 1.5) &&
+         bounded(reserve, 0.3 * speed, 0.4) && bounded(joint_range, 0.05, 1.5) &&
+         (release ? bounded(clearance, entry_yaw + 0.01, 1.2) : clearance == 0) &&
+         std::max(travel, clearance + (release ? entry_yaw : 0)) <
+             std::min(ceiling - reserve, (timeout - dwell) * speed);
+}
+
+bool Sample::healthy() const
+{
+  if (!normal || !std::isfinite(time) || time <= 0 || !within(q, 6.29) || !within(qd, 2) ||
+      !within(tcp, 6.3) || !within(speed, 2) || !within(wrench, 290)) return false;
+  for (size_t i = 3; i < 6; ++i)
+    if (std::abs(wrench[i]) > 40) return false;
+  return true;
+}
+
+bool Sample::stationary() const
+{
+  return within(qd, 0.01) && within(speed, 0.005);
+}
+
+bool Monitor::enter(const Profile& p, const Sample& s)
+{
+  if (!p.valid() || !s.healthy() || !s.playing || !s.stationary() ||
+      !jointWindow(p, s, std::min(p.joint_range, 0.35))) return false;
+  initial_ = transform(s.tcp) * transform(p.offset);
+  const Pose diff = (transform(p.entry) * transform(p.offset)).inverse() * initial_;
+  entry_angle_ = yaw(diff);
+  if (std::abs(entry_angle_) > p.entry_yaw || diff.linear()(2, 2) < std::cos(p.tilt) ||
+      diff.translation().head<2>().norm() > p.radial || std::abs(diff.translation().z()) > p.axial) return false;
+  p_ = p;
+  peak_ = last_angle_ = 0;
+  settled_ = -1;
+  last_ = s;
+  return true;
+}
+
+Monitor::Result Monitor::observe(const Sample& s, bool stopping)
+{
+  const double dt = s.time - last_.time;
+  if (!s.healthy() || !jointWindow(p_, s, p_.joint_range) || !bounded(dt, 0.001, 0.04)) return VIOLATION;
+  for (size_t i = 0; i < 6; ++i)
+    if (std::abs(s.q[i] - last_.q[i]) > 2 * dt + 0.002) return VIOLATION;
+  const Pose pivot = transform(s.tcp) * transform(p_.offset);
+  const Pose diff = initial_.inverse() * pivot;
+  const double sign = p_.torque > 0 ? 1 : -1;
+  const double angle = sign * yaw(diff);
+  const double direction = sign * yaw((transform(p_.entry) * transform(p_.offset)).inverse() * pivot);
+  const double velocity = (angle - last_angle_) / dt;
+  const Pose step = transform(last_.tcp).inverse() * transform(s.tcp);
+  if (step.translation().norm() > 2 * p_.linear * dt + 0.0005 ||
+      Eigen::AngleAxisd(step.linear()).angle() > 1.5 * p_.speed * dt + 0.001 ||
+      angle < peak_ - 0.005 || angle >= p_.ceiling - (stopping ? 0 : p_.reserve) ||
+      std::abs(velocity) > 1.2 * p_.speed + 0.01 ||
+      diff.translation().head<2>().norm() > p_.radial || std::abs(diff.translation().z()) > p_.axial ||
+      diff.linear()(2, 2) < std::cos(p_.tilt)) return VIOLATION;
+  last_ = s;
+  last_angle_ = angle;
+  peak_ = std::max(peak_, angle);
+  if (angle < p_.travel || (p_.release && direction < p_.clearance))
+  {
+    settled_ = -1;
+    return MOVING;
+  }
+  if (p_.release) return GOAL;
+  if (std::abs(velocity) > 0.005 || !s.stationary()) settled_ = -1;
+  else if (settled_ < 0) settled_ = s.time;
+  return settled_ >= 0 && s.time - settled_ >= p_.dwell ? GOAL : MOVING;
+}
+}  // namespace force_turn

@@ -1,0 +1,136 @@
+#include "ur_modern_driver/ros/force_session.h"
+#include "ur_modern_driver/ros/action_server.h"
+#include "ur_modern_driver/ros/rtde_trajectory_follower.h"
+#include "ur_modern_driver/ros/dashboard_client.h"
+#include <chrono>
+
+namespace force_turn
+{
+double Session::now() const
+{
+  using namespace std::chrono;
+  return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+
+namespace
+{
+double number(XmlRpc::XmlRpcValue& v)
+{
+  if (v.getType() == XmlRpc::XmlRpcValue::TypeInt) return int(v);
+  if (v.getType() == XmlRpc::XmlRpcValue::TypeDouble) return double(v);
+  throw std::invalid_argument("Expected numeric force profile field");
+}
+
+Six six(XmlRpc::XmlRpcValue& v)
+{
+  if (v.getType() != XmlRpc::XmlRpcValue::TypeArray || v.size() != 6)
+    throw std::invalid_argument("Expected six elements");
+  Six x;
+  for (int i = 0; i < 6; ++i) x[i] = number(v[i]);
+  return x;
+}
+
+Six coordinates(const cartesian_coord_t& p)
+{
+  return {{p.position.x, p.position.y, p.position.z, p.rotation.x, p.rotation.y, p.rotation.z}};
+}
+}
+
+Profile parseProfile(XmlRpc::XmlRpcValue v)
+{
+  if (v.getType() != XmlRpc::XmlRpcValue::TypeStruct || v.size() != 20)
+    throw std::invalid_argument("Wrong force profile keys");
+  Profile p;
+  p.name = std::string(v["name"]);
+  p.action = int(v["action"]);
+  const std::string mode = v["mode"];
+  if (mode != "seat" && mode != "release") throw std::invalid_argument("Invalid force mode");
+  p.release = mode == "release";
+  p.entry = six(v["entry"]);
+  p.joints = six(v["joints"]);
+  p.offset = six(v["offset"]);
+  p.torque = number(v["torque"]);
+  p.entry_yaw = number(v["entry_yaw"]);
+  p.travel = number(v["travel"]);
+  p.clearance = number(v["clearance"]);
+  p.ceiling = number(v["ceiling"]);
+  p.speed = number(v["speed"]);
+  p.linear = number(v["linear"]);
+  p.radial = number(v["radial"]);
+  p.axial = number(v["axial"]);
+  p.tilt = number(v["tilt"]);
+  p.dwell = number(v["dwell"]);
+  p.timeout = number(v["timeout"]);
+  p.reserve = number(v["reserve"]);
+  p.joint_range = number(v["joint_range"]);
+  if (v.size() != 20 || !p.valid()) throw std::invalid_argument("Unsafe force profile");
+  return p;
+}
+
+Session::Session(ActionServer& server, RTDETrajectoryFollower& follower, URScriptHandler& scripts,
+                 DashboardClient& dashboard)
+  : server_(server), follower_(follower), scripts_(scripts), dashboard_(dashboard)
+{
+  XmlRpc::XmlRpcValue profiles;
+  if (!ros::param::get("~force_robot_id", robot_) || robot_ <= 0 ||
+      !ros::param::get("~force_profiles", profiles) ||
+      profiles.getType() != XmlRpc::XmlRpcValue::TypeArray || profiles.size() == 0)
+    throw std::invalid_argument("Missing force profiles or robot identity");
+  for (int i = 0; i < profiles.size(); ++i)
+  {
+    Profile p = parseProfile(profiles[i]);
+    if (!profiles_.emplace(p.action, p).second) throw std::invalid_argument("Duplicate force profile");
+  }
+  sequence_ = ros::WallTime::now().toNSec();
+  server_.allow_after_force = [this](const Six& q) { return allowTrajectory(q); };
+  status_ = nh_.advertise<Message>("ur_driver/force_status", 10);
+  requests_ = nh_.subscribe("ur_driver/force_request", 10, &Session::receive, this);
+  pause_ = nh_.subscribe("ur_driver/set_program_state", 20, &Session::pauseMessage, this);
+  timer_ = nh_.createWallTimer(ros::WallDuration(0.008), &Session::timer, this);
+}
+
+void Session::onRobotStateChange(RobotState state)
+{
+  this->state(state == RobotState::Running);
+}
+
+bool Session::consume(RTState_V3_2__3& packet)
+{
+  Sample s;
+  s.receipt = now();
+  s.time = packet.time;
+  s.normal = packet.robot_mode == 7 && packet.safety_mode == 1;
+  s.playing = packet.program_state == 2;
+  s.tcp = coordinates(packet.tool_vector_actual);
+  s.speed = coordinates(packet.tcp_speed_actual);
+  s.wrench = packet.tcp_force;
+  s.q = packet.q_actual;
+  s.qd = packet.qd_actual;
+  s.stopped = packet.program_state == 1;
+  feedback(s);
+  return true;
+}
+
+bool Session::reserve() { return scripts_.isControlScriptActive() && server_.reserveForce(); }
+bool Session::settle() { return follower_.get_control_interface()->servoStop(); }
+bool Session::arm()
+{
+  auto& control = *follower_.get_control_interface();
+  return control.isConnected() && control.isProgramRunning() && control.setWatchdog(10);
+}
+
+bool Session::startForce(const Six& frame, const Profile& p)
+{
+  return follower_.get_control_interface()->forceModeStart(std::vector<double>(frame.begin(), frame.end()),
+      {1,1,1,0,0,1}, {0,0,0,0,0,p.torque}, 2, {p.linear,p.linear,p.linear,p.tilt,p.tilt,p.speed});
+}
+
+bool Session::kick() { return follower_.get_control_interface()->kickWatchdog(); }
+bool Session::stopForce() { return follower_.get_control_interface()->forceModeStop(); }
+void Session::stopScript() { follower_.get_control_interface()->stopScript(); }
+bool Session::stopped() { return !playing() && !dashboard_.programRunning(); }
+bool Session::restore() { return follower_.get_control_interface()->reuploadScript(); }
+bool Session::playing() { return follower_.get_control_interface()->isProgramRunning(); }
+void Session::scriptActive(bool active) { scripts_.setControlScriptActive(active); }
+void Session::emergencyStop() { dashboard_.stopProgram(); }
+}  // namespace force_turn

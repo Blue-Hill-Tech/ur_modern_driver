@@ -20,6 +20,7 @@
  * limitations under the License.
  */
 
+#include "ur_modern_driver/ros/force_interlock.h"
 #include "ur_modern_driver/ros/tracker.h"
 #include <endian.h>
 #include <ros/ros.h>
@@ -34,6 +35,7 @@ Tracker::Tracker(URCommander &commander)
 }
 
 void Tracker::point_cb(trajectory_msgs::JointTrajectoryPointConstPtr point) {
+  if (force_turn::gate().enabled) return;
   switch (state_)
   {
     case RobotState::Running: {

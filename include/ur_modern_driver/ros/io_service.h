@@ -17,6 +17,8 @@
  */
 
 #pragma once
+#include "ur_modern_driver/ros/force_interlock.h"
+
 
 #include <ros/ros.h>
 #include <ur_msgs/SetIO.h>
@@ -40,6 +42,7 @@ private:
 
   void setDigitalIO(ur_msgs::DigitalConstPtr msg)
   {
+    if (force_turn::gate().blocked()) return;
     bool flag = msg->state > 0.0 ? true : false;
     commander_.setDigitalOut(msg->pin, flag);
     LOG_INFO("setIO called with [%d] -> %g", msg->pin, msg->state);
@@ -49,6 +52,7 @@ private:
   {
     LOG_INFO("setIO called with [%d, %d] -> %g with latency: %ld [ms]", req.fun, req.pin, req.state, std::lround((ros::Time::now() - req.stamp).toSec() * 1000));
     bool res = false;
+    if (force_turn::gate().blocked()) return false;
     bool flag = req.state > 0.0 ? true : false;
     switch (req.fun)
     {
@@ -73,6 +77,7 @@ private:
 
   bool setPayload(ur_msgs::SetPayloadRequest& req, ur_msgs::SetPayloadResponse& resp)
   {
+    if (force_turn::gate().blocked()) return false;
     LOG_INFO("setPayload called");
     // TODO check min and max payload?
     return (resp.success = commander_.setPayload(req.payload));

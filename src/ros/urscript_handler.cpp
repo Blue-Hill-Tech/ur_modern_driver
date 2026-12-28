@@ -17,6 +17,7 @@
  */
 
 #include "ur_modern_driver/ros/urscript_handler.h"
+#include "ur_modern_driver/ros/force_interlock.h"
 #include "ur_modern_driver/log.h"
 
 URScriptHandler::URScriptHandler(URCommander& commander) : commander_(commander), state_(RobotState::Error), control_script_active_(true)
@@ -28,6 +29,7 @@ URScriptHandler::URScriptHandler(URCommander& commander) : commander_(commander)
 
 void URScriptHandler::urscriptInterface(const std_msgs::String::ConstPtr& msg)
 {
+  if (force_turn::gate().blocked() || msg->data.empty()) return;
   LOG_INFO("Message received");
   std::string str(msg->data);
   if (str.back() != '\n')

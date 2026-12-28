@@ -15,6 +15,8 @@
  */
 
 #pragma once
+#include "ur_modern_driver/ros/force_interlock.h"
+
 
 #include <ros/ros.h>
 #include <string>
@@ -53,6 +55,8 @@ public:
     unlock_protective_stop_service_ = nh_.advertiseService("/ur_driver/dashboard/unlock_protective_stop", &DashboardClient::unlock_protective_stop_svc, this);
     shutdown_service_ = nh_.advertiseService("/ur_driver/dashboard/shutdown", &DashboardClient::shutdown_svc, this);
   }
+  void stopProgram() { db_client_->stop(); }
+  bool programRunning() { return db_client_->running(); }
   void onRobotStateChange(RobotState state);
 
   bool mode_svc(ur_dashboard_msgs::GetRobotModeRequest& req, ur_dashboard_msgs::GetRobotModeResponse& resp) {
@@ -92,18 +96,21 @@ public:
   }
 
   bool close_safety_popup_svc(std_srvs::TriggerRequest& req, std_srvs::TriggerResponse& resp) {
+    if (force_turn::gate().blocked()) return false;
     db_client_->closePopup();
     resp.success = true;
     return true;
   }
 
   bool power_on_svc(std_srvs::TriggerRequest& req, std_srvs::TriggerResponse& resp) {
+    if (force_turn::gate().blocked()) return false;
     db_client_->powerOn();
     resp.success = true;
     return true;
   }
 
   bool brake_release_svc(std_srvs::TriggerRequest& req, std_srvs::TriggerResponse& resp) {
+    if (force_turn::gate().blocked()) return false;
     db_client_->brakeRelease();
     resp.success = true;
     return true;
@@ -116,6 +123,7 @@ public:
   }
 
   bool unlock_protective_stop_svc(std_srvs::TriggerRequest& req, std_srvs::TriggerResponse& resp) {
+    if (force_turn::gate().enabled) return false;
     db_client_->unlockProtectiveStop();
     resp.success = true;
     return true;

@@ -10,9 +10,11 @@ endif()
 
 set(CMAKE_MODULE_PATH ${CMAKE_CURRENT_LIST_DIR}/cmake)
 find_package(ur_rtde REQUIRED)
+find_package(Eigen3 REQUIRED)
 
 find_package(catkin REQUIRED
   COMPONENTS
+    message_generation
     actionlib
     control_msgs
     controller_manager
@@ -28,12 +30,16 @@ find_package(catkin REQUIRED
     ur_dashboard_msgs
 )
 
+add_message_files(FILES ForceMove.msg)
+generate_messages()
+
 catkin_package(
   INCLUDE_DIRS
     include
   LIBRARIES
     ur_hardware_interface
   CATKIN_DEPENDS
+    message_runtime
     actionlib
     control_msgs
     controller_manager
@@ -73,6 +79,7 @@ include_directories(
   include
   ${catkin_INCLUDE_DIRS}
   ${ur_rtde_INCLUDE_DIRS}
+  ${EIGEN3_INCLUDE_DIRS}
 )
 
 # Hardware Interface
@@ -84,6 +91,9 @@ target_link_libraries(ur_hardware_interface ${catkin_LIBRARIES})
 
 set(${PROJECT_NAME}_SOURCES
     src/ros/action_server.cpp
+    src/ros/force_turn.cpp
+    src/ros/force_session.cpp
+    src/ros/force_execution.cpp
     src/ros/lowbandwidth_trajectory_follower.cpp
     src/ros/rtde_trajectory_follower.cpp
     src/ros/mb_publisher.cpp
@@ -136,10 +146,14 @@ if (CATKIN_ENABLE_TESTING)
   endif()
 
   set(${PROJECT_NAME}_TEST_SOURCES
+    tests/force_turn.cpp
+    tests/force_execution.cpp
+    tests/force_profile.cpp
     tests/ur/master_board.cpp
     tests/ur/robot_mode.cpp
     tests/ur/rt_state.cpp)
 
   catkin_add_gtest(ur_modern_driver_test ${${PROJECT_NAME}_SOURCES} ${${PROJECT_NAME}_TEST_SOURCES} tests/main.cpp)
+  add_dependencies(ur_modern_driver_test ${${PROJECT_NAME}_EXPORTED_TARGETS})
   target_link_libraries(ur_modern_driver_test ur_hardware_interface ${catkin_LIBRARIES} ${ur_rtde_LIBRARIES})
 endif()

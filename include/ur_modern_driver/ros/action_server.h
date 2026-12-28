@@ -27,6 +27,8 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include "ur_modern_driver/ros/force_interlock.h"
+#include <functional>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -87,6 +89,15 @@ private:
 
 public:
   ActionServer(ActionTrajectoryFollowerInterface& follower, std::vector<std::string>& joint_names, double max_velocity);
+
+  bool reserveForce()
+  {
+    std::unique_lock<std::mutex> lock(tj_mutex_, std::try_to_lock);
+    if (!lock || has_goal_ || !running_ || force_turn::gate().reserved) return false;
+    force_turn::gate().reserved = true;
+    return true;
+  }
+  std::function<bool(const std::array<double, 6>&)> allow_after_force;
 
   void start();
   virtual void onRobotStateChange(RobotState state);

@@ -26,6 +26,7 @@
 
 #include "ur_modern_driver/log.h"
 #include "ur_modern_driver/pipeline.h"
+#include "ur_modern_driver/ros/force_session.h"
 #include "ur_modern_driver/ros/action_server.h"
 #include "ur_modern_driver/ros/controller.h"
 #include "ur_modern_driver/ros/io_service.h"
@@ -154,6 +155,18 @@ int main(int argc, char **argv)
     return EXIT_FAILURE;
   }
 
+  if (force_turn::Marker("driver").blocked() || force_turn::Marker("application").blocked())
+  {
+    LOG_FATAL("Unreconciled force motion. Inspect robot before supervised restart.");
+    return EXIT_FAILURE;
+  }
+  ros::param::param("~force_move_enabled", force_turn::gate().enabled, false);
+  if (force_turn::gate().enabled && (args.use_ros_control || !args.use_rtde_trajectory_follower))
+  {
+    LOG_FATAL("ForceMove requires the RTDE action follower");
+    return EXIT_FAILURE;
+  }
+
   // Add prefix to joint names
   std::transform(args.joint_names.begin(), args.joint_names.end(), args.joint_names.begin(),
                  [&args](std::string name) { return args.prefix + name; });
@@ -237,6 +250,14 @@ int main(int argc, char **argv)
 
   DashboardClient dashboard_client(args.host);
   services.push_back(&dashboard_client);
+  std::unique_ptr<force_turn::Session> force;
+  if (force_turn::gate().enabled)
+  {
+    force.reset(new force_turn::Session(*action_server, dynamic_cast<RTDETrajectoryFollower&>(*traj_follower),
+                                        urscript_handler, dashboard_client));
+    rt_vec.push_back(force.get());
+    services.insert(services.begin(), force.get());
+  }
 
   if (args.shutdown_on_disconnect)
   {
@@ -279,6 +300,7 @@ int main(int argc, char **argv)
 
   LOG_INFO("ROS stopping, shutting down pipelines");
 
+  if (force) force->shutdown();
   rt_pl.stop();
   state_pl.stop();
 
