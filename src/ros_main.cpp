@@ -155,7 +155,8 @@ int main(int argc, char **argv)
     return EXIT_FAILURE;
   }
 
-  if (force_turn::Marker("driver").blocked() || force_turn::Marker("application").blocked())
+  if (force_turn::Marker("driver").blocked() || force_turn::Marker("application").blocked() ||
+      force_turn::Marker("pilot").blocked())
   {
     LOG_FATAL("Unreconciled force motion. Inspect robot before supervised restart.");
     return EXIT_FAILURE;
@@ -165,6 +166,22 @@ int main(int argc, char **argv)
   {
     LOG_FATAL("ForceMove requires the RTDE action follower");
     return EXIT_FAILURE;
+  }
+
+  if (force_turn::gate().enabled)
+  {
+    // The delayed MoveIt launch normally follows the driver by two seconds.
+    const std::string wrist = "/robot_description_planning/joint_limits/wrist_3_joint/";
+    const auto deadline = ros::WallTime::now() + ros::WallDuration(10);
+    while (!ros::param::has(wrist + "min_position") || !ros::param::has(wrist + "max_position"))
+    {
+      if (!ros::ok() || ros::WallTime::now() >= deadline)
+      {
+        LOG_FATAL("Missing wrist planning limits for ForceMove");
+        return EXIT_FAILURE;
+      }
+      ros::WallDuration(0.1).sleep();
+    }
   }
 
   // Add prefix to joint names

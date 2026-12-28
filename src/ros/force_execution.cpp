@@ -70,6 +70,7 @@ void Execution::request(const Message::ConstPtr& req)
   {
     auto p = profiles_.find(req->action_id);
     if (req->state != Message::PREPARE || req->session == reply_.session || p == profiles_.end() || p->second.name != req->profile ||
+        req->torque != p->second.torque || req->timeout != p->second.timeout || req->release != p->second.release ||
         !running_ || !reserve()) return;
     phase_ = PREPARED;
     profile_ = p->second;
@@ -96,6 +97,8 @@ void Execution::request(const Message::ConstPtr& req)
   }
   if (req->session != reply_.session || req->action_id != reply_.action_id || req->profile != reply_.profile) return;
   if (req->state == Message::CANCEL) return fail("Cancelled");
+  if (req->torque != profile_.torque || req->timeout != profile_.timeout || req->release != profile_.release)
+    return fail("Profile changed during turn");
   if (req->state != Message::CONSENT || req->challenge != reply_.challenge) return;
   try
   {
@@ -231,6 +234,9 @@ void Execution::tick()
       ready.robot_id = robot_;
       ready.action_id = item.first;
       ready.profile = item.second.name;
+      ready.torque = item.second.torque;
+      ready.timeout = item.second.timeout;
+      ready.release = item.second.release;
       publish(ready);
     }
     return;

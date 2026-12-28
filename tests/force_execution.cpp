@@ -17,6 +17,8 @@ public:
     cmd.robot_id = 1;
     cmd.action_id = 123;
     cmd.profile = "synthetic";
+    cmd.torque = fixture().torque;
+    cmd.timeout = fixture().timeout;
     cmd.session = "test";
     cmd.state = Message::PREPARE;
     state(true);
@@ -144,6 +146,35 @@ TEST_F(ForceExecution, RetryReservationAndAllowSlowRestoreAfterConfirmedStop)
   sim.cmd.state = Message::PREPARE;
   sim.send();
   EXPECT_FALSE(gate().reserved);
+}
+
+TEST_F(ForceExecution, OnlyLocalTurnMayReserve)
+{
+  Sim sim(dir);
+  sim.tick();
+  ASSERT_EQ(Message::AVAILABLE, sim.last.state);
+  EXPECT_EQ(fixture().torque, sim.last.torque);
+  EXPECT_EQ(fixture().timeout, sim.last.timeout);
+  sim.cmd.torque = -fixture().torque;
+  sim.send();
+  EXPECT_FALSE(gate().reserved);
+  sim.cmd.torque = fixture().torque;
+  sim.cmd.timeout = std::nextafter(fixture().timeout, 0.);
+  sim.send();
+  EXPECT_FALSE(gate().reserved);
+  sim.cmd.timeout = fixture().timeout;
+  sim.cmd.release = true;
+  sim.send();
+  EXPECT_FALSE(gate().reserved);
+  sim.cmd.release = false;
+  sim.send();
+  ASSERT_EQ(Message::READY, sim.last.state);
+  sim.cmd.state = Message::CONSENT;
+  sim.cmd.challenge = sim.last.challenge;
+  sim.cmd.torque = 0;
+  sim.send();
+  EXPECT_EQ(Message::FAILED, sim.last.state);
+  EXPECT_EQ(0, sim.starts);
 }
 
 TEST_F(ForceExecution, BusyWrongProfileStaleAndReordered)

@@ -12,6 +12,9 @@ uint8 state
 int32 robot_id
 int64 action_id
 string profile
+float64 torque
+float64 timeout
+bool release
 string session
 uint64 challenge
 string reason
