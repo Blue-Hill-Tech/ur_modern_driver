@@ -43,7 +43,22 @@ public:
   bool stopForce() override { ++stops; return fault != "stop"; }
   void stopScript() override { script = false; }
   bool stopped() override { return !script && fault != "verify"; }
-  bool restore() override { ++resets; return script = fault != "restore"; }
+  bool restore() override
+  {
+    ++resets;
+    if (fault == "slow" || fault == "hung")
+    {
+      for (int i = 0; i < (fault == "slow" ? 150 : 350); ++i)
+      {
+        t += 0.008;
+        auto s = point(fixture(), t, 0.03);
+        s.playing = false;
+        s.stopped = true;
+        feedback(s);
+      }
+    }
+    return script = fault != "restore";
+  }
   bool playing() override { return script; }
   void scriptActive(bool enabled) override { active = enabled; }
   void emergencyStop() override { ++emergency; }
@@ -86,6 +101,19 @@ protected:
   }
 };
 
+TEST(ForceInterlock, CanStopOtherOutputsWithoutReleasingTool)
+{
+  Interlock lock;
+  lock.hold_outputs = {1, 16};
+  EXPECT_TRUE(lock.allowDigital(1, 1));
+  lock.reserved = true;
+  EXPECT_FALSE(lock.allowDigital(1, 0));
+  EXPECT_FALSE(lock.allowDigital(16, 1));
+  EXPECT_FALSE(lock.allowDigital(5, 1));
+  EXPECT_FALSE(lock.allowDigital(18, 0));
+  EXPECT_TRUE(lock.allowDigital(5, 0));
+}
+
 TEST_F(ForceExecution, ReservationConsentAndCleanHandoff)
 {
   Sim sim(dir);
@@ -100,6 +128,22 @@ TEST_F(ForceExecution, ReservationConsentAndCleanHandoff)
   EXPECT_FALSE(Marker("driver", dir).blocked());
   EXPECT_FALSE(sim.allowTrajectory(fixture().joints));
   EXPECT_TRUE(sim.allowTrajectory(point(fixture(), 1, 0.03).q));
+}
+
+TEST_F(ForceExecution, RetryReservationAndAllowSlowRestoreAfterConfirmedStop)
+{
+  Sim sim(dir);
+  sim.fault = "busy";
+  sim.send();
+  EXPECT_FALSE(Marker("driver", dir).blocked());
+  sim.fault = "slow";
+  sim.run();
+  EXPECT_EQ(Message::SUCCESS, sim.last.state);
+  EXPECT_EQ(1, sim.starts);
+  EXPECT_EQ(1, sim.resets);
+  sim.cmd.state = Message::PREPARE;
+  sim.send();
+  EXPECT_FALSE(gate().reserved);
 }
 
 TEST_F(ForceExecution, BusyWrongProfileStaleAndReordered)
@@ -129,7 +173,7 @@ TEST_F(ForceExecution, BusyWrongProfileStaleAndReordered)
 
 TEST_F(ForceExecution, AnyUncertainResultInhibits)
 {
-  for (auto fault : {"watchdog", "start", "throw", "kick", "stop", "verify", "restore"})
+  for (auto fault : {"watchdog", "start", "throw", "kick", "stop", "verify", "restore", "hung"})
   {
     SCOPED_TRACE(fault);
     Sim sim(dir);
@@ -139,7 +183,7 @@ TEST_F(ForceExecution, AnyUncertainResultInhibits)
     EXPECT_EQ(1, sim.emergency);
     EXPECT_FALSE(sim.active);
     EXPECT_TRUE(gate().reserved);
-    EXPECT_EQ(sim.fault == "restore" ? 1 : 0, sim.resets);
+    EXPECT_EQ(sim.fault == "restore" || sim.fault == "hung" ? 1 : 0, sim.resets);
     EXPECT_GE(sim.stops, sim.starts);
     if (sim.fault == "watchdog") { EXPECT_EQ(0, sim.starts); }
     EXPECT_TRUE(Marker("driver", dir).blocked());

@@ -248,18 +248,6 @@ bool ActionServer::try_execute(GoalHandle& gh, Result& res)
     res.error_string = "Internal error";
     return false;
   }
-  if (allow_after_force)
-  {
-    const auto& t = gh.getGoal()->trajectory;
-    if (t.joint_names.size() != 6 || t.joint_names != joint_names_) return false;
-    std::array<double, 6> first;
-    std::copy_n(t.points.front().positions.begin(), 6, first.begin());
-    if (!allow_after_force(first))
-    {
-      res.error_string = "Trajectory does not match measured joints after force motion";
-      return false;
-    }
-  }
   if (!tj_mutex_.try_lock())
   {
     interrupt_traj_ = true;
@@ -270,6 +258,26 @@ bool ActionServer::try_execute(GoalHandle& gh, Result& res)
     std::this_thread::sleep_for(std::chrono::milliseconds(250));
   }
   // locked here
+  if (allow_after_force)
+  {
+    const auto& t = gh.getGoal()->trajectory;
+    const auto order = reorderMap(t.joint_names);
+    if (t.joint_names.size() != 6 || order.size() != 6 ||
+        std::any_of(order.begin(), order.end(), [](size_t i) { return i >= 6; }))
+    {
+      tj_mutex_.unlock();
+      res.error_string = "Invalid trajectory joint order";
+      return false;
+    }
+    std::array<double, 6> first;
+    for (size_t i = 0; i < 6; ++i) first[i] = t.points.front().positions[order[i]];
+    if (!allow_after_force(first))
+    {
+      tj_mutex_.unlock();
+      res.error_string = "Trajectory does not match measured joints after force motion";
+      return false;
+    }
+  }
   curr_gh_ = gh;
   interrupt_traj_ = false;
   pause_traj_ = false;
@@ -327,8 +335,18 @@ void ActionServer::trajectoryThread() {
       std::array<double, 6> pos, vel;
       for (size_t i = 0; i < 6; i++) {
         size_t idx = mapping[i];
-        pos[idx] = point.positions[i];
-        vel[idx] = point.velocities[i];
+        if (allow_after_force)
+        {
+          // reorderMap indexes the goal by controller joint. Use the exact
+          // ordering checked at admission on the force-capable path.
+          pos[i] = point.positions[idx];
+          vel[i] = point.velocities[idx];
+        }
+        else
+        {
+          pos[idx] = point.positions[i];
+          vel[idx] = point.velocities[i];
+        }
       }
       auto t = convert(point.time_from_start);
       trajectory.push_back(TrajectoryPoint(pos, vel, t));

@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cerrno>
 #include <string>
+#include <set>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -40,6 +41,11 @@ struct Interlock
 {
   bool enabled = false;
   bool reserved = false;
+  std::set<int> hold_outputs;
+  bool allowDigital(int pin, double value) const
+  {
+    return !blocked() || (pin >= 0 && pin < 18 && value == 0 && !hold_outputs.count(pin));
+  }
   bool blocked() const
   {
     // Also cover a lost terminal reply or application failure after the driver stopped.

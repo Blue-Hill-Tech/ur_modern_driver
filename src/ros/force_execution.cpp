@@ -35,8 +35,8 @@ bool Execution::allowTrajectory(const Six& q)
 {
   if (!check_start_) return true;
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!sample_.healthy() || !sample_.stationary() || !sample_.playing ||
-      now() - sample_.receipt > 0.04 || safety_loss_) return false;
+  if (!running_ || !sample_.healthy() || !sample_.stationary() || !sample_.playing ||
+      now() - sample_.receipt > 0.04) return false;
   for (size_t i = 0; i < 6; ++i)
     if (std::abs(q[i] - sample_.q[i]) > 0.01) return false;
   check_start_ = false;
@@ -47,7 +47,10 @@ bool Execution::valid()
 {
   std::lock_guard<std::mutex> lock(mutex_);
   const double t = now();
-  return alive() && running_ && !safety_loss_ && !invalid_ && t < deadline_ && t < lease_ &&
+  // Never stretch a live force lease. After a verified stop, synchronous script
+  // teardown and restore have separate deadlines and cannot issue force.
+  const bool inactive = phase_ == STOPPING || phase_ == RESTORING;
+  return alive() && running_ && !safety_loss_ && !invalid_ && t < deadline_ && (inactive || t < lease_) &&
          std::abs(sample_.receipt - sample_.time - clock_offset_) <= 0.04 &&
          t - sample_.receipt <= 0.04 && sample_.healthy() && (!require_playing_ || sample_.playing);
 }
@@ -66,7 +69,7 @@ void Execution::request(const Message::ConstPtr& req)
   if (phase_ == IDLE)
   {
     auto p = profiles_.find(req->action_id);
-    if (req->state != Message::PREPARE || p == profiles_.end() || p->second.name != req->profile ||
+    if (req->state != Message::PREPARE || req->session == reply_.session || p == profiles_.end() || p->second.name != req->profile ||
         !running_ || !reserve()) return;
     phase_ = PREPARED;
     profile_ = p->second;
@@ -97,7 +100,7 @@ void Execution::request(const Message::ConstPtr& req)
   try
   {
     if (!valid()) return fail("Late or unsafe consent");
-    lease_ = now() + (phase_ == STOPPING || phase_ == RESTORING ? 0.75 : 0.1);
+    lease_ = now() + 0.1;
     if (phase_ == PREPARED)
     {
       bool settled;
@@ -115,8 +118,6 @@ void Execution::request(const Message::ConstPtr& req)
 
 void Execution::begin()
 {
-  watchdog_ = true;
-  if (!arm() || !valid()) return fail("Watchdog setup failed");
   Six frame;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -126,16 +127,25 @@ void Execution::begin()
     braking_ = false;
     result_ = Monitor::MOVING;
   }
+  if (!valid()) return fail("State changed before setup");
+  watchdog_ = true;
+  if (!arm() || !valid() || !kick() || !valid()) return fail("Watchdog setup failed");
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!monitor_.enter(profile_, sample_)) throw std::runtime_error("Moved during setup");
+    frame = vector(monitor_.frame());
+  }
   if (!valid()) return fail("State changed during setup");
   deadline_ = now() + profile_.timeout;
   attempted_ = true;
   phase_ = DRIVING;
-  if (!startForce(frame, profile_) || !valid())
+  if (!startForce(frame, profile_) || !valid() || !kick() || !valid())
     fail("Force start failed or unconfirmed");
 }
 
 void Execution::stop()
 {
+  if (!kick() || !valid()) return fail("Watchdog failure before stop");
   {
     std::lock_guard<std::mutex> lock(mutex_);
     braking_ = true;
@@ -143,6 +153,7 @@ void Execution::stop()
   }
   if (!stopForce() || !valid()) return fail("Force stop not acknowledged");
   attempted_ = false;
+  if (!kick() || !valid()) return fail("Watchdog failure after stop");
   phase_ = BRAKING;
   phase_start_ = now();
   deadline_ = phase_start_ + 1.5;
@@ -171,20 +182,20 @@ void Execution::advance()
         std::lock_guard<std::mutex> lock(mutex_);
         require_playing_ = false;
       }
-      lease_ = now() + 0.75;
+      phase_ = STOPPING;
+      deadline_ = now() + 2.5;
       stopScript();
       scriptActive(false);
-      phase_ = STOPPING;
       phase_start_ = now();
     }
   }
   else if (phase_ == STOPPING && fresh && off)
   {
     if (!stopped() || !valid()) return fail("Script stop uncertain");
-    watchdog_ = false;
+    phase_ = RESTORING;
+    deadline_ = now() + 2.5;
     if (!restore() || !valid()) return fail("RTDE restore failed");
     phase_start_ = now();
-    phase_ = RESTORING;
   }
   else if (phase_ == RESTORING && fresh && active && goal && settled && playing())
   {
@@ -197,6 +208,7 @@ void Execution::advance()
       require_playing_ = false;
     }
     if (!marker_.clear()) return fail("Failed to clear force marker");
+    watchdog_ = false;
     scriptActive(true);
     check_start_ = true;
     phase_ = IDLE;
@@ -236,6 +248,8 @@ void Execution::fail(const char* reason)
   if (phase_ == FAULT || phase_ == IDLE) return;
   phase_ = FAULT;
   std::fprintf(stderr, "Force motion inhibited pending manual inspection: %s\n", reason);
+  // The watchdog remains unfed. Stop independently of a stuck control script.
+  try { emergencyStop(); } catch (...) { std::fputs("Dashboard stop unconfirmed\n", stderr); }
   if (attempted_)
   {
     try { if (!stopForce()) std::fputs("Force stop unconfirmed\n", stderr); }
@@ -245,7 +259,6 @@ void Execution::fail(const char* reason)
   {
     try { stopScript(); } catch (...) { std::fputs("Script stop threw\n", stderr); }
   }
-  try { emergencyStop(); } catch (...) { std::fputs("Dashboard stop unconfirmed\n", stderr); }
   scriptActive(false);
   reply_.reason = reason;
   respond(Message::FAILED);

@@ -42,7 +42,7 @@ private:
 
   void setDigitalIO(ur_msgs::DigitalConstPtr msg)
   {
-    if (force_turn::gate().blocked()) return;
+    if (!force_turn::gate().allowDigital(msg->pin, msg->state)) return;
     bool flag = msg->state > 0.0 ? true : false;
     commander_.setDigitalOut(msg->pin, flag);
     LOG_INFO("setIO called with [%d] -> %g", msg->pin, msg->state);
@@ -52,7 +52,14 @@ private:
   {
     LOG_INFO("setIO called with [%d, %d] -> %g with latency: %ld [ms]", req.fun, req.pin, req.state, std::lround((ros::Time::now() - req.stamp).toSec() * 1000));
     bool res = false;
-    if (force_turn::gate().blocked()) return false;
+    if (force_turn::gate().blocked())
+    {
+      const bool off = req.fun == ur_msgs::SetIO::Request::FUN_SET_DIGITAL_OUT &&
+                       force_turn::gate().allowDigital(req.pin, req.state);
+      const bool analog_off = req.fun == ur_msgs::SetIO::Request::FUN_SET_ANALOG_OUT &&
+                              req.pin >= 0 && req.pin < 2 && req.state == 0;
+      if (!off && !analog_off) return false;
+    }
     bool flag = req.state > 0.0 ? true : false;
     switch (req.fun)
     {

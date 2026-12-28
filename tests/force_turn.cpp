@@ -86,7 +86,7 @@ TEST(ForceTurn, TravelReserveAndHardCeiling)
     ASSERT_TRUE(m.enter(p, point(p, 1)));
     const int limit = stopping ? 250 : 175;
     for (int i = 1; i < limit; ++i)
-      ASSERT_EQ(Monitor::MOVING, m.observe(point(p, 1 + i * 0.01, i * 0.002), stopping));
+      ASSERT_NE(Monitor::VIOLATION, m.observe(point(p, 1 + i * 0.01, i * 0.002), stopping));
     EXPECT_EQ(Monitor::VIOLATION, m.observe(point(p, 1 + limit * 0.01, limit * 0.002 + 0.001), stopping));
   }
 }

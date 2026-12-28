@@ -71,14 +71,30 @@ Session::Session(ActionServer& server, RTDETrajectoryFollower& follower, URScrip
                  DashboardClient& dashboard)
   : server_(server), follower_(follower), scripts_(scripts), dashboard_(dashboard)
 {
+  XmlRpc::XmlRpcValue pins;
+  if (!ros::param::get("~force_hold_outputs", pins) || pins.getType() != XmlRpc::XmlRpcValue::TypeArray ||
+      pins.size() < 1) throw std::invalid_argument("Missing force hold outputs");
+  for (int i = 0; i < pins.size(); ++i)
+  {
+    if (pins[i].getType() != XmlRpc::XmlRpcValue::TypeInt || int(pins[i]) < 0 || int(pins[i]) >= 18 ||
+        !gate().hold_outputs.insert(int(pins[i])).second)
+      throw std::invalid_argument("Invalid force hold output");
+  }
   XmlRpc::XmlRpcValue profiles;
   if (!ros::param::get("~force_robot_id", robot_) || robot_ <= 0 ||
       !ros::param::get("~force_profiles", profiles) ||
       profiles.getType() != XmlRpc::XmlRpcValue::TypeArray || profiles.size() == 0)
     throw std::invalid_argument("Missing force profiles or robot identity");
+  double minimum, maximum;
+  const std::string wrist = "/robot_description_planning/joint_limits/wrist_3_joint/";
+  if (!ros::param::get(wrist + "min_position", minimum) || !ros::param::get(wrist + "max_position", maximum) ||
+      !std::isfinite(minimum) || !std::isfinite(maximum) || minimum >= maximum)
+    throw std::invalid_argument("Missing wrist planning limits");
   for (int i = 0; i < profiles.size(); ++i)
   {
     Profile p = parseProfile(profiles[i]);
+    if (p.joints[5] - p.joint_range < minimum || p.joints[5] + p.joint_range > maximum)
+      throw std::invalid_argument("Force profile exceeds wrist planning limits");
     if (!profiles_.emplace(p.action, p).second) throw std::invalid_argument("Duplicate force profile");
   }
   sequence_ = ros::WallTime::now().toNSec();

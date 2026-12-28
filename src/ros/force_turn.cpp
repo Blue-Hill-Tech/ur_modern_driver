@@ -126,7 +126,9 @@ Monitor::Result Monitor::observe(const Sample& s, bool stopping)
     settled_ = -1;
     return MOVING;
   }
-  if (p_.release) return GOAL;
+  // A stop is only requested after the full dwell. Cleanup independently
+  // requires fresh stationary samples as well as the final travel window.
+  if (p_.release || stopping) return GOAL;
   if (std::abs(velocity) > 0.005 || !s.stationary()) settled_ = -1;
   else if (settled_ < 0) settled_ = s.time;
   return settled_ >= 0 && s.time - settled_ >= p_.dwell ? GOAL : MOVING;
