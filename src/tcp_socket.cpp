@@ -78,6 +78,8 @@ bool TCPSocket::setup(std::string &host, int port)
       connected = true;
       break;
     }
+    if (socket_fd_ >= 0)
+      ::close(socket_fd_.exchange(-1));
   }
 
   freeaddrinfo(result);
@@ -107,11 +109,19 @@ bool TCPSocket::setSocketFD(int socket_fd)
 
 void TCPSocket::close()
 {
-  if (state_ != SocketState::Connected)
-    return;
   state_ = SocketState::Closed;
-  ::close(socket_fd_);
-  socket_fd_ = -1;
+  discardConnection();
+}
+
+void TCPSocket::discardConnection()
+{
+  // Preserve an explicit stop. A broken frame, unlike a user close,
+  // allows the producer to reconnect on a clean stream.
+  auto connected = SocketState::Connected;
+  state_.compare_exchange_strong(connected, SocketState::Disconnected);
+  const int fd = socket_fd_.exchange(-1);
+  if (fd >= 0)
+    ::close(fd);
 }
 
 std::string TCPSocket::getIP()
@@ -151,7 +161,8 @@ bool TCPSocket::read(uint8_t *buf, size_t buf_len, size_t &read)
 
   if (res == 0)
   {
-    state_ = SocketState::Disconnected;
+    auto connected = SocketState::Connected;
+    state_.compare_exchange_strong(connected, SocketState::Disconnected);
     return false;
   }
   else if (res < 0)

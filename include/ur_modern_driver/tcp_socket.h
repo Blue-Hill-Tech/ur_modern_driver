@@ -44,6 +44,7 @@ protected:
     return false;
   }
   virtual void setOptions(int socket_fd);
+  void discardConnection();
 
   bool setup(std::string &host, int port);
 

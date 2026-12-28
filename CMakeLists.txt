@@ -137,6 +137,7 @@ if (CATKIN_ENABLE_TESTING)
 
   set(${PROJECT_NAME}_TEST_SOURCES
     tests/ur/master_board.cpp
+    tests/ur/stream.cpp
     tests/ur/robot_mode.cpp
     tests/ur/rt_state.cpp)
 
