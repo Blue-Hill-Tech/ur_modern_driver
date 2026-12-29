@@ -41,6 +41,13 @@ public:
 struct Interlock
 {
   bool enabled = false;
+  bool tool_changed = false;
+  bool allowToolChange()
+  {
+    if (blocked() || (enabled && Marker("pilot").blocked())) return false;
+    if (enabled) tool_changed = true;
+    return true;
+  }
   std::atomic<bool> reserved{false};
   std::set<int> hold_outputs;
   bool allowDigital(int pin, double value) const

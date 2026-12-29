@@ -20,8 +20,7 @@ public:
     cmd.robot_id = 1;
     cmd.action_id = 123;
     cmd.profile = "synthetic";
-    cmd.torque = fixture().torque;
-    cmd.timeout = fixture().timeout;
+    copySchedule(cmd, fixture().schedule);
     cmd.session = "test";
     cmd.state = Message::PREPARE;
     state(true);
@@ -71,6 +70,22 @@ public:
     if (fault == "throw") throw std::runtime_error("start");
     return fault != "start";
   }
+  int updates = 0;
+  void staged()
+  {
+    auto& p = profiles_.at(123);
+    p.schedule.force_torques = {1, 2};
+    p.schedule.force_durations = {0.32, 1};
+    p.progress = 0.002;
+    copySchedule(cmd, p.schedule);
+  }
+  bool updateForce(double torque) override
+  {
+    EXPECT_EQ(2, torque);
+    ++updates;
+    if (fault == "late_update") t += 0.06;
+    return fault != "update";
+  }
   bool kick() override { ++kicks; return fault != "kick"; }
   bool stopForce() override { ++stops; return fault != "stop"; }
   void stopScript() override { script = false; }
@@ -107,6 +122,8 @@ public:
     t += 0.008;
     Sample sample = point(fixture(), t, angle);
     if (restart_delay && --restart_delay == 0) script = true;
+    if (starts && !stops && !updates && fault != "stall" && cmd.force_torques.size() > 1 && angle < 0.03)
+      sample.qd[5] = 0.08;
     sample.playing = script;
     sample.stopped = !script;
     sample.tcp = vector(transform(sample.tcp) * transform(tcp));
@@ -229,21 +246,46 @@ TEST_F(ForceExecution, PilotCancellationStopsOrdinaryServoAndCannotRearm)
   }
 }
 
+TEST_F(ForceExecution, StageBoundariesRequireProgressAndTimelyUpdate)
+{
+  for (const std::string fault : {"", "stall", "update", "late_update", "windup", "dwell"})
+  {
+    Sim sim(dir);
+    sim.fault = fault;
+    sim.staged();
+    sim.send();
+    int n = 0;
+    for (int i = 0; i < 220 && sim.last.state != Message::FAILED && sim.last.state != Message::SUCCESS; ++i)
+    {
+      if (sim.starts) ++n;
+      const double angle = fault == "stall" ? 0 : fault == "windup" ? std::min(0.009, n * 0.0006) :
+                           std::min(0.03, n * (fault == "dwell" ? 0.0009 : 0.0006));
+      sim.step(angle);
+    }
+    EXPECT_EQ(1, sim.starts) << fault;
+    EXPECT_EQ(1, sim.stops) << fault;
+    EXPECT_EQ(fault.empty() || fault == "dwell" ? Message::SUCCESS : Message::FAILED, sim.last.state) << fault;
+    EXPECT_EQ(fault.empty() || fault == "update" || fault == "late_update", sim.updates == 1) << fault;
+    if (sim.last.state == Message::FAILED) { EXPECT_TRUE(Marker("driver", dir).clear()); }
+    gate().reserved = false;
+  }
+}
+
 TEST_F(ForceExecution, OnlyLocalTurnMayReserve)
 {
   Sim sim(dir);
   sim.tick();
   ASSERT_EQ(Message::AVAILABLE, sim.last.state);
-  EXPECT_EQ(fixture().torque, sim.last.torque);
-  EXPECT_EQ(fixture().timeout, sim.last.timeout);
-  sim.cmd.torque = -fixture().torque;
+  EXPECT_EQ(fixture().schedule.force_torques[0], sim.last.force_torques[0]);
+  EXPECT_EQ(fixture().schedule.force_durations[0], sim.last.force_durations[0]);
+  sim.cmd.force_torques[0] = -fixture().schedule.force_torques[0];
   sim.send();
   EXPECT_FALSE(gate().reserved);
-  sim.cmd.torque = fixture().torque;
-  sim.cmd.timeout = std::nextafter(fixture().timeout, 0.);
+  sim.cmd.force_torques[0] = fixture().schedule.force_torques[0];
+  sim.cmd.force_durations[0] = std::nextafter(fixture().schedule.force_durations[0], 0.);
   sim.send();
   EXPECT_FALSE(gate().reserved);
-  sim.cmd.timeout = fixture().timeout;
+  sim.cmd.force_durations[0] = fixture().schedule.force_durations[0];
   sim.cmd.release = true;
   sim.send();
   EXPECT_FALSE(gate().reserved);
@@ -252,7 +294,7 @@ TEST_F(ForceExecution, OnlyLocalTurnMayReserve)
   ASSERT_EQ(Message::READY, sim.last.state);
   sim.cmd.state = Message::CONSENT;
   sim.cmd.challenge = sim.last.challenge;
-  sim.cmd.torque = 0;
+  sim.cmd.force_torques[0] = 0;
   sim.send();
   EXPECT_EQ(Message::FAILED, sim.last.state);
   EXPECT_EQ(0, sim.starts);

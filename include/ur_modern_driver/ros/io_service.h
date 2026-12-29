@@ -84,7 +84,7 @@ private:
 
   bool setPayload(ur_msgs::SetPayloadRequest& req, ur_msgs::SetPayloadResponse& resp)
   {
-    if (force_turn::gate().enabled || force_turn::gate().blocked()) return false;
+    if (!force_turn::gate().allowToolChange()) return false;
     LOG_INFO("setPayload called");
     // TODO check min and max payload?
     return (resp.success = commander_.setPayload(req.payload));

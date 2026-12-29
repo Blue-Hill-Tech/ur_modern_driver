@@ -31,7 +31,7 @@ void Execution::feedback(Sample s)
   {
     if (!tcp_.toFlange(s, profile_.linear)) invalid_ = true;
     result_ = monitor_.observe(s, braking_);
-    if (result_ == Monitor::VIOLATION) invalid_ = true;
+    if (result_ == Monitor::VIOLATION || (finish_dwell_ && !braking_ && !monitor_.dwelling())) invalid_ = true;
   }
   if (!s.stationary() || !s.healthy()) still_since_ = 0;
   else if (still_since_ == 0) still_since_ = s.receipt;
@@ -81,9 +81,26 @@ void Execution::request(const Message::ConstPtr& req)
       if (!tcp_.nominal(now(), sample_) || now() - sample_.receipt > 0.04) return;
       tcp_.reset();
     }
+    if (gate().tool_changed || (gate().enabled && !Marker("pilot").blocked())) return;
+    if (req->state == Message::CHECK)
+    {
+      // Serialized with script and payload callbacks. Probe ownership without
+      // touching the arm, after the application has claimed the pilot marker.
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!running_ || !sample_.healthy() || !sample_.stationary() || !sample_.playing ||
+            !tcp_.nominal(now(), sample_) || now() - sample_.receipt > 0.04) return;
+      }
+      if (req->payload != payload_ || !reserve()) return;
+      gate().reserved = false;
+      Message reply = *req;
+      reply.state = Message::CLEAR;
+      publish(reply);
+      return;
+    }
     auto p = profiles_.find(req->action_id);
     if (req->state != Message::PREPARE || req->session == reply_.session || p == profiles_.end() || p->second.name != req->profile ||
-        req->torque != p->second.torque || req->timeout != p->second.timeout || req->release != p->second.release ||
+        !sameSchedule(*req, p->second.schedule) || req->release != p->second.release ||
         req->payload != payload_ || !std::equal(req->tcp_offset.begin(), req->tcp_offset.end(), p->second.offset.begin()) ||
         !running_ || !reserve()) return;
     phase_ = PREPARED;
@@ -112,7 +129,7 @@ void Execution::request(const Message::ConstPtr& req)
   if (req->session != reply_.session || req->action_id != reply_.action_id || req->profile != reply_.profile) return;
   if (req->state == Message::CANCEL) return fail("Cancelled");
   if (req->tcp_offset != reply_.tcp_offset || req->payload != payload_ ||
-      req->torque != profile_.torque || req->timeout != profile_.timeout || req->release != profile_.release)
+      !sameSchedule(*req, profile_.schedule) || req->release != profile_.release)
     return fail("Profile changed during turn");
   if (req->state != Message::CONSENT || req->challenge != reply_.challenge) return;
   try
@@ -139,6 +156,7 @@ void Execution::onConsent()
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (!monitor_.enter(profile_, sample_)) throw std::runtime_error("Unqualified entry pose");
+      finish_dwell_ = false;
       watching_ = true;
       braking_ = false;
       result_ = Monitor::MOVING;
@@ -210,13 +228,41 @@ void Execution::begin()
       throw std::runtime_error("Unqualified basket TCP");
     tcp_.finish();
     frame = vector(monitor_.frame());
+    finish_dwell_ = false;
   }
   if (!valid()) return fail("State changed during setup");
-  deadline_ = now() + profile_.timeout;
+  stage_ = 0;
+  const double start = now();
+  deadline_ = start + turnDuration(profile_.schedule);
+  stage_end_ = start + profile_.schedule.force_durations.front();
   attempted_ = true;
   phase_ = DRIVING;
   if (!startForce(frame, profile_) || !valid() || !kick() || !valid())
     fail("Force start failed or unconfirmed");
+}
+
+void Execution::changeStage()
+{
+  if (!kick() || !valid()) return fail("Stage watchdog failure");
+  const auto& schedule = profile_.schedule;
+  const double limit = stage_end_ + 0.04;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (result_ == Monitor::GOAL) return;  // stop on next tick
+    if (monitor_.dwelling())
+    {
+      finish_dwell_ = true;
+      return;
+    }
+    if (finish_dwell_ || now() > limit || stage_+1 >= schedule.force_torques.size() ||
+        !monitor_.progressing() || invalid_ || now() - sample_.receipt > 0.04)
+      throw std::runtime_error("Stalled, late or interrupted stage");
+    monitor_.nextStage();
+  }
+  ++stage_;
+  stage_end_ += schedule.force_durations[stage_];
+  if (!valid() || now() > limit || !updateForce(schedule.force_torques[stage_]) ||
+      !valid() || now() > limit || !kick() || !valid()) fail("Stage update failed or late");
 }
 
 void Execution::stop()
@@ -249,6 +295,7 @@ void Execution::advance()
     fresh = sample_.receipt > phase_start_;
   }
   if (phase_ == DRIVING && goal) return stop();
+  if (phase_ == DRIVING && now() >= stage_end_) return changeStage();
   if (phase_ >= LOAD && phase_ <= RETURNING)
   {
     if (!kick() || !valid()) return fail("Watchdog failure");
@@ -304,7 +351,7 @@ void Execution::tick()
   if (phase_ == FAULT) return;
   if (phase_ == IDLE)
   {
-    if (now() < broadcast_) return;
+    if (gate().tool_changed || now() < broadcast_) return;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (!tcp_.nominal(now(), sample_) || now() - sample_.receipt > 0.04) return;
@@ -319,8 +366,7 @@ void Execution::tick()
       ready.profile = item.second.name;
       ready.payload = payload_;
       std::copy(item.second.offset.begin(), item.second.offset.end(), ready.tcp_offset.begin());
-      ready.torque = item.second.torque;
-      ready.timeout = item.second.timeout;
+      copySchedule(ready, item.second.schedule);
       ready.release = item.second.release;
       publish(ready);
     }

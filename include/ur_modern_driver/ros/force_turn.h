@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <ur_modern_driver/ForceMove.h>
+#include "ur_modern_driver/ros/force_schedule.h"
 #include <string>
 #include <Eigen/Geometry>
 
@@ -15,9 +17,10 @@ struct Profile
   std::string name;
   bool release = false;
   Six entry{}, offset{}, joints{};
-  double torque = 0, entry_yaw = 0, travel = 0, clearance = 0, ceiling = 0;
+  ur_modern_driver::ForceMove schedule;
+  double progress = 0, entry_yaw = 0, travel = 0, clearance = 0, ceiling = 0;
   double speed = 0, linear = 0, radial = 0, axial = 0, tilt = 0;
-  double dwell = 0, timeout = 0, reserve = 0, joint_range = 0;
+  double dwell = 0, reserve = 0, joint_range = 0;
   bool valid() const;
 };
 
@@ -65,6 +68,9 @@ public:
   bool enter(const Profile& profile, const Sample& sample);
   const Pose& frame() const { return initial_; }
   enum Result { MOVING, GOAL, VIOLATION };
+  bool progressing() const;
+  bool dwelling() const { return settled_ >= 0; }
+  void nextStage();
   Result observe(const Sample& sample, bool stopping);
 
 private:
@@ -72,5 +78,9 @@ private:
   Pose initial_ = Pose::Identity();
   double entry_angle_ = 0, peak_ = 0, settled_ = -1, last_angle_ = 0;
   Sample last_;
+  // At most 101 samples over 100 ms at the minimum accepted sample spacing.
+  std::array<std::pair<double, double>, 102> history_{};
+  size_t count_ = 0;
+  double stage_start_ = 0;
 };
 }  // namespace force_turn

@@ -52,12 +52,19 @@ bool Profile::valid() const
 {
   if (action <= 0 || name.empty() || name.size() > 64 || !within(entry, 6.3) ||
       !within(offset, 6.3) || !within(joints, 6.3)) return false;
+  if (!validSchedule(schedule)) return false;
+  const auto& threshold = schedule.distance_threshold;
+  const double timeout = turnDuration(schedule);
+  if (std::hypot(threshold[0], threshold[1]) > radial || std::abs(threshold[2]) > axial ||
+      std::cos(threshold[3]) * std::cos(threshold[4]) < std::cos(tilt) ||
+      !(schedule.force_torques.size() == 1 ? progress == 0 : bounded(progress, 0.0001, 0.1 * speed)))
+    return false;
   const double radius = transform(offset).inverse().translation().head<2>().norm();
   for (double q : joints)
     if (std::abs(q) + joint_range >= 2 * M_PI) return false;
   if (std::abs(std::sin(joints[2])) <= 0.15 || std::abs(std::sin(joints[4])) <= 0.15) return false;
   return transform(entry).translation().norm() < 2 && transform(offset).translation().norm() < 0.6 &&
-         bounded(radius, 0.01, 0.5) && bounded(std::abs(torque), 0.01, 10) &&
+         bounded(radius, 0.01, 0.5) &&
          bounded(speed, 0.01, 0.8) && bounded(linear, 1.1 * radius * speed, 0.25) &&
          bounded(radial, 0.0001, 0.015) && bounded(axial, 0.0001, 0.02) &&
          bounded(tilt, 0.001, 0.1) && bounded(entry_yaw, 0.001, 0.3) &&
@@ -65,7 +72,7 @@ bool Profile::valid() const
          bounded(travel, 0.01, 1.2) && bounded(ceiling, 0.02, 1.5) &&
          bounded(reserve, 0.3 * speed, 0.4) && bounded(joint_range, 0.05, 1.5) &&
          (release ? bounded(clearance, entry_yaw + 0.01, 1.2) : clearance == 0) &&
-         std::max(travel, clearance + (release ? entry_yaw : 0)) <
+         std::max({travel, std::abs(threshold[5]), clearance + (release ? entry_yaw : 0)}) <
              std::min(ceiling - reserve, (timeout - dwell) * speed);
 }
 
@@ -190,6 +197,30 @@ bool Monitor::enter(const Profile& p, const Sample& s)
   peak_ = last_angle_ = 0;
   settled_ = -1;
   last_ = s;
+  nextStage();
+  return true;
+}
+
+void Monitor::nextStage()
+{
+  count_ = 0;
+  stage_start_ = last_angle_;
+  settled_ = -1;
+}
+
+bool Monitor::progressing() const
+{
+  if (last_angle_ <= stage_start_ || last_.stationary()) return false;
+  // The most recent observation at least as old as each window.
+  for (double window : {0.1, 0.04})
+  {
+    size_t i = count_;
+    while (i && last_.time - history_[(i-1) % history_.size()].first < window) --i;
+    if (!i) return false;
+    const auto& previous = history_[(i-1) % history_.size()];
+    if (last_angle_ - previous.second < p_.progress * (last_.time - previous.first) / 0.1)
+      return false;
+  }
   return true;
 }
 
@@ -201,7 +232,7 @@ Monitor::Result Monitor::observe(const Sample& s, bool stopping)
     if (std::abs(s.q[i] - last_.q[i]) > 2 * dt + 0.002) return VIOLATION;
   const Pose pivot = transform(s.tcp) * transform(p_.offset);
   const Pose diff = initial_.inverse() * pivot;
-  const double sign = p_.torque > 0 ? 1 : -1;
+  const double sign = p_.schedule.force_torques.front() > 0 ? 1 : -1;
   const double angle = sign * yaw(diff);
   const double direction = sign * yaw((transform(p_.entry) * transform(p_.offset)).inverse() * pivot);
   const double velocity = (angle - last_angle_) / dt;
@@ -215,7 +246,17 @@ Monitor::Result Monitor::observe(const Sample& s, bool stopping)
   last_ = s;
   last_angle_ = angle;
   peak_ = std::max(peak_, angle);
-  if (angle < p_.travel || (p_.release && direction < p_.clearance))
+  history_[count_++ % history_.size()] = {s.time, angle};
+  const auto& r = diff.linear();
+  const double delta[] = {diff.translation().x(), diff.translation().y(), diff.translation().z(),
+                          std::atan2(r(2,1), r(2,2)), std::atan2(-r(2,0), std::hypot(r(2,1), r(2,2))), yaw(diff)};
+  bool reached = true;
+  for (size_t i = 0; i < 6; ++i)
+  {
+    const double target = p_.schedule.distance_threshold[i];
+    if ((target > 0 && delta[i] < target) || (target < 0 && delta[i] > target)) reached = false;
+  }
+  if (!reached || angle < p_.travel || (p_.release && direction < p_.clearance))
   {
     settled_ = -1;
     return MOVING;

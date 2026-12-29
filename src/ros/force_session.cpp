@@ -38,7 +38,7 @@ Six coordinates(const cartesian_coord_t& p)
 
 Profile parseProfile(XmlRpc::XmlRpcValue v)
 {
-  if (v.getType() != XmlRpc::XmlRpcValue::TypeStruct || v.size() != 20)
+  if (v.getType() != XmlRpc::XmlRpcValue::TypeStruct || v.size() != 22)
     throw std::invalid_argument("Wrong force profile keys");
   Profile p;
   p.name = std::string(v["name"]);
@@ -49,7 +49,27 @@ Profile parseProfile(XmlRpc::XmlRpcValue v)
   p.entry = six(v["entry"]);
   p.joints = six(v["joints"]);
   p.offset = six(v["offset"]);
-  p.torque = number(v["torque"]);
+  auto& stages = v["stages"];
+  auto& mask = v["compliance"];
+  if (stages.getType() != XmlRpc::XmlRpcValue::TypeArray || stages.size() < 1 || stages.size() > 8 ||
+      mask.getType() != XmlRpc::XmlRpcValue::TypeArray || mask.size() != 6)
+    throw std::invalid_argument("Expected 1-8 stages and six compliance axes");
+  for (int i = 0; i < stages.size(); ++i)
+  {
+    auto& stage = stages[i];
+    if (stage.getType() != XmlRpc::XmlRpcValue::TypeArray || stage.size() != 2)
+      throw std::invalid_argument("Expected torque, duration");
+    p.schedule.force_torques.push_back(number(stage[0]));
+    p.schedule.force_durations.push_back(number(stage[1]));
+  }
+  const Six targets = six(v["thresholds"]);
+  for (int i = 0; i < 6; ++i)
+  {
+    if (mask[i].getType() != XmlRpc::XmlRpcValue::TypeBoolean)
+      throw std::invalid_argument("Expected boolean compliance");
+    p.schedule.force_compliance[i] = bool(mask[i]);
+    p.schedule.distance_threshold[i] = targets[i] == 0 ? 0 : targets[i];
+  }
   p.entry_yaw = number(v["entry_yaw"]);
   p.travel = number(v["travel"]);
   p.clearance = number(v["clearance"]);
@@ -60,10 +80,10 @@ Profile parseProfile(XmlRpc::XmlRpcValue v)
   p.axial = number(v["axial"]);
   p.tilt = number(v["tilt"]);
   p.dwell = number(v["dwell"]);
-  p.timeout = number(v["timeout"]);
+  p.progress = number(v["progress"]);
   p.reserve = number(v["reserve"]);
   p.joint_range = number(v["joint_range"]);
-  if (v.size() != 20 || !p.valid()) throw std::invalid_argument("Unsafe force profile");
+  if (v.size() != 22 || !p.valid()) throw std::invalid_argument("Unsafe force profile");
   return p;
 }
 
@@ -158,8 +178,17 @@ bool Session::setTcp(const Six& offset)
 
 bool Session::startForce(const Six& frame, const Profile& p)
 {
+  const auto& mask = p.schedule.force_compliance;
+  std::vector<double> limits{p.radial, p.radial, p.axial, p.tilt, p.tilt, p.tilt};
+  for (size_t i = 0; i < limits.size(); ++i)
+    if (mask[i]) limits[i] = i < 3 ? p.linear : p.speed;
   return follower_.get_control_interface()->forceModeStart(std::vector<double>(frame.begin(), frame.end()),
-      {1,1,1,0,0,1}, {0,0,0,0,0,p.torque}, 2, {p.linear,p.linear,p.linear,p.tilt,p.tilt,p.speed});
+      std::vector<int>(mask.begin(), mask.end()), {0,0,0,0,0,p.schedule.force_torques.front()}, 2, limits);
+}
+
+bool Session::updateForce(double torque)
+{
+  return follower_.get_control_interface()->forceModeUpdate({0,0,0,0,0,torque});
 }
 
 bool Session::kick() { return follower_.get_control_interface()->kickWatchdog(); }

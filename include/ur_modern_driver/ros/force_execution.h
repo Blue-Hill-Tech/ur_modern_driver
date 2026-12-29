@@ -38,6 +38,7 @@ protected:
   virtual bool setLoad() = 0;
   virtual bool setTcp(const Six& offset) = 0;
   virtual bool startForce(const Six& frame, const Profile& profile) = 0;
+  virtual bool updateForce(double torque) = 0;
   virtual bool kick() = 0;
   virtual bool stopForce() = 0;
   virtual void stopScript() = 0;
@@ -55,6 +56,10 @@ protected:
 private:
   void fail(const char* reason);
   void begin();
+  void changeStage();
+  size_t stage_ = 0;
+  double stage_end_ = 0;
+  bool finish_dwell_ = false;
   void switchTcp(bool to_basket);
   void onConsent();
   void stop();

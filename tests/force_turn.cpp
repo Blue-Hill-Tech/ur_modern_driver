@@ -3,6 +3,54 @@
 
 namespace force_turn
 {
+TEST(ForceSchedule, EnforcesEverySignedThresholdAndProfileLimit)
+{
+  auto p = fixture();
+  p.schedule.distance_threshold = {{-0.0002,0,0,0,0,0.025}};
+  ASSERT_TRUE(p.valid());
+  Monitor m;
+  ASSERT_TRUE(m.enter(p, point(p, 1)));
+  for (int i = 1; i <= 15; ++i)
+    ASSERT_EQ(Monitor::MOVING, m.observe(point(p, 1 + i*0.008, i*0.002), false));
+  auto s = point(p, 1.128, 0.03);
+  EXPECT_EQ(Monitor::MOVING, m.observe(s, true));
+  s.tcp[0] -= 0.0003;
+  s.time += 0.008;
+  EXPECT_EQ(Monitor::GOAL, m.observe(s, true));
+  s.tcp[0] += 0.0003;
+  s.time += 0.008;
+  EXPECT_EQ(Monitor::MOVING, m.observe(s, true));
+  p.schedule.distance_threshold[3] = 0.01;
+  EXPECT_FALSE(p.valid());
+  p.schedule.force_compliance[3] = 1;
+  EXPECT_TRUE(p.valid());
+  p.schedule.distance_threshold[5] = -0.01;
+  EXPECT_FALSE(p.valid());
+  p.schedule.distance_threshold[5] = 0.4;
+  EXPECT_FALSE(p.valid());
+}
+
+TEST(ForceSchedule, RejectsMalformedStages)
+{
+  auto p = fixture();
+  p.schedule.force_torques = {1, 2};
+  p.schedule.force_durations = {0.4, 1.2};
+  EXPECT_FALSE(p.valid());
+  p.progress = 0.003;
+  EXPECT_TRUE(p.valid());
+  for (double t : {0., -1., 11., double(NAN)})
+  {
+    p.schedule.force_torques[1] = t;
+    EXPECT_FALSE(p.valid());
+  }
+  p.schedule.force_torques[1] = 2;
+  for (double t : {0.299, 7.7, double(NAN)})
+  {
+    p.schedule.force_durations[1] = t;
+    EXPECT_FALSE(p.valid());
+  }
+}
+
 TEST(ForceTurn, ProfileBounds)
 {
   Profile p = fixture();
@@ -11,11 +59,11 @@ TEST(ForceTurn, ProfileBounds)
   {
     p = fixture(); p.speed = bad; EXPECT_FALSE(p.valid());
     p = fixture(); p.reserve = bad; EXPECT_FALSE(p.valid());
-    p = fixture(); p.timeout = bad; EXPECT_FALSE(p.valid());
+    p = fixture(); p.schedule.force_durations[0] = bad; EXPECT_FALSE(p.valid());
   }
   p = fixture(); p.joints[2] = 0; EXPECT_FALSE(p.valid());
   p = fixture(); p.offset[0] = 0; EXPECT_FALSE(p.valid());
-  p = fixture(); p.torque = 0; EXPECT_FALSE(p.valid());
+  p = fixture(); p.schedule.force_torques[0] = 0; EXPECT_FALSE(p.valid());
   p = fixture(); p.linear = 0.01; EXPECT_FALSE(p.valid());
   p = fixture(); p.travel = p.ceiling - p.reserve; EXPECT_FALSE(p.valid());
   p = fixture(); p.release = true; EXPECT_FALSE(p.valid());
@@ -69,7 +117,7 @@ TEST(ForceTurn, ReleaseUsesAbsoluteClearance)
   Profile p = fixture();
   p.release = true;
   p.clearance = 0.15;
-  p.torque = -1;
+  p.schedule.force_torques[0] = -1;
   ASSERT_TRUE(m.enter(p, point(p, 1, 0.04)));
   for (int i = 1; i < 95; ++i)
     ASSERT_EQ(Monitor::MOVING, m.observe(point(p, 1 + i * 0.01, 0.04 - i * 0.002), false));

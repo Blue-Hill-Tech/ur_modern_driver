@@ -39,6 +39,7 @@ private:
   bool setLoad() override;
   bool setTcp(const Six& offset) override;
   bool startForce(const Six& frame, const Profile& profile) override;
+  bool updateForce(double torque) override;
   bool kick() override;
   bool stopForce() override;
   void stopScript() override;

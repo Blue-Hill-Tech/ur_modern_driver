@@ -11,7 +11,8 @@ inline Profile fixture()
   p.action = 123;
   p.offset[0] = 0.1;
   p.joints[2] = p.joints[4] = 1;
-  p.torque = 1;
+  p.schedule.force_torques = {1};
+  p.schedule.force_compliance = {{1,1,1,0,0,1}};
   p.entry_yaw = 0.1;
   p.travel = 0.02;
   p.ceiling = 0.5;
@@ -20,7 +21,7 @@ inline Profile fixture()
   p.radial = p.axial = 0.002;
   p.tilt = 0.03;
   p.dwell = 0.1;
-  p.timeout = 3;
+  p.schedule.force_durations = {3};
   p.reserve = 0.15;
   p.joint_range = 1;
   return p;

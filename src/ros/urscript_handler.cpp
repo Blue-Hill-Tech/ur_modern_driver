@@ -30,7 +30,7 @@ URScriptHandler::URScriptHandler(URCommander& commander) : commander_(commander)
 void URScriptHandler::urscriptInterface(const std_msgs::String::ConstPtr& msg)
 {
   if (msg->data.empty()) return;
-  if (force_turn::gate().enabled || force_turn::gate().blocked())
+  if (!force_turn::gate().allowToolChange())
   {
     LOG_WARN("Custom script rejected while ForceMove owns tool and payload settings");
     return;

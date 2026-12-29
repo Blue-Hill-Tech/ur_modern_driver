@@ -49,7 +49,13 @@ TEST(ForceProfile, StrictLocalParameters)
     v["joints"][i] = p.joints[i];
     v["offset"][i] = p.offset[i];
   }
-  v["torque"] = p.torque;
+  v["stages"][0][0] = p.schedule.force_torques[0];
+  v["stages"][0][1] = p.schedule.force_durations[0];
+  for (int i = 0; i < 6; ++i)
+  {
+    v["compliance"][i] = bool(p.schedule.force_compliance[i]);
+    v["thresholds"][i] = 0.;
+  }
   v["entry_yaw"] = p.entry_yaw;
   v["travel"] = p.travel;
   v["clearance"] = p.clearance;
@@ -60,7 +66,7 @@ TEST(ForceProfile, StrictLocalParameters)
   v["axial"] = p.axial;
   v["tilt"] = p.tilt;
   v["dwell"] = p.dwell;
-  v["timeout"] = p.timeout;
+  v["progress"] = p.progress;
   v["reserve"] = p.reserve;
   EXPECT_THROW(parseProfile(v), std::invalid_argument);
   v["joint_range"] = p.joint_range;
