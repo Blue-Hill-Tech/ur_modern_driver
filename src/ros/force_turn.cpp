@@ -100,9 +100,9 @@ bool zeroTcp(const Six& a)
 
 void TcpTracker::report(double stamp, double receipt, const Six& offset, const Sample& last)
 {
-  if (!(stamp > 0 && stamp > stamp_ && stamp - last.time <= 0.04 && last.time - stamp <= 0.04) ||
-      (stamp_ > 0 && (stamp - stamp_ > 0.25 || receipt - receipt_ > 0.25)))
-    invalid_ = true;
+  timely_ = stamp > 0 && stamp > stamp_ && std::abs(stamp - last.time) <= 0.04 &&
+            (stamp_ == 0 || (stamp - stamp_ <= 0.25 && receipt - receipt_ <= 0.25));
+  if (!timely_) invalid_ = true;
   stamp_ = stamp;
   receipt_ = receipt;
   offset_ = offset;
@@ -114,7 +114,7 @@ void TcpTracker::report(double stamp, double receipt, const Six& offset, const S
 
 bool TcpTracker::fresh(double now, const Sample& last) const
 {
-  return stamp_ > 0 && now - receipt_ <= 0.25 && last.time - stamp_ <= 0.25 &&
+  return timely_ && now - receipt_ <= 0.25 && last.time - stamp_ <= 0.25 &&
          stamp_ - last.time <= 0.04;
 }
 
@@ -138,7 +138,8 @@ void TcpTracker::acknowledged(double stamp) { ack_ = std::max(stamp, stamp_); }
 
 bool TcpTracker::confirmed(const Sample& flange) const
 {
-  return !invalid_ && ack_ > 0 && rt_new_ && secondary_new_ && stamp_ > ack_ && flange.time > ack_;
+  return !invalid_ && ack_ > 0 && rt_new_ && secondary_new_ && stamp_ > ack_ &&
+         flange.time - std::max(ack_, first_new_) >= 0.08;
 }
 
 bool TcpTracker::toFlange(Sample& s, double linear)
@@ -156,7 +157,11 @@ bool TcpTracker::toFlange(Sample& s, double linear)
     const bool basket_pose = nearPose(vector(flange), anchor_.tcp, 0.0005, 0.002);
     if (nominal_pose == basket_pose) return false;
     changed = basket_pose;
-    if (changed == target_) rt_new_ = true;
+    if (changed == target_)
+    {
+      if (!rt_new_) first_new_ = s.time;
+      rt_new_ = true;
+    }
     else if (rt_new_) return false;
   }
   if (changed)

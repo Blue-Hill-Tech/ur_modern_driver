@@ -46,17 +46,16 @@ public:
   bool confirmed(const Sample& flange) const;
   void finish() { switching_ = false; }
   bool toFlange(Sample& s, double linear);
+  const Six& original() const { return original_; }
+  bool invalid() const { return invalid_; }
+  void reset() { invalid_ = false; }
 
 private:
   Six original_{}, basket_{}, offset_{};
   Sample anchor_;
-  double stamp_ = 0, receipt_ = 0, ack_ = 0;
+  double stamp_ = 0, receipt_ = 0, ack_ = 0, first_new_ = 0;
   bool switching_ = false, target_ = false, rt_new_ = false, secondary_new_ = false;
-  bool invalid_ = false;
-public:
-  const Six& original() const { return original_; }
-  bool invalid() const { return invalid_; }
-  void reset() { invalid_ = false; }
+  bool invalid_ = false, timely_ = false;
 };
 
 class Monitor

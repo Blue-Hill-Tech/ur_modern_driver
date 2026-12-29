@@ -67,7 +67,7 @@ private:
   double clock_offset_ = 0;
   double lease_ = 0, deadline_ = 0, broadcast_ = 0, phase_start_ = 0;
   bool attempted_ = false, watchdog_ = false, check_start_ = false;
-  enum Phase { IDLE, PREPARED, LOAD, SETTING, SWITCHING, DRIVING, BRAKING, UNLOAD, RESETTING, RETURNING, STOPPING, RESTORING, FAULT };
+  enum Phase { IDLE, PREPARED, LOAD, SETTING, SWITCHING, DRIVING, BRAKING, UNLOAD, RESETTING, RETURNING, STOPPING, RESTORING, CONFIRMING, FAULT };
   Phase phase_ = IDLE;
 
   // The RT and secondary consumers never wait for vendor calls or ROS publication.

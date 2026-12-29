@@ -45,12 +45,13 @@ public:
     return fault != "settle";
   }
   bool arm() override { return fault != "watchdog"; }
-  int loads = 0, switches = 0, packets = 0;
+  int loads = 0, switches = 0, packets = 0, restart_delay = 0;
   Six tcp{};
   bool setLoad() override
   {
     EXPECT_EQ(loads, switches);
     ++loads;
+    if (fault == "slow_load") t += 0.11;
     return fault != "load";
   }
   bool setTcp(const Six& offset) override
@@ -58,7 +59,7 @@ public:
     ++switches;
     EXPECT_EQ(loads, switches);
     EXPECT_EQ(switches == 1 ? fixture().offset : Six{}, offset);
-    if (fault == "late") t += 0.11;
+    if (fault == "late" || (fault == "late_reset" && switches == 2)) t += 0.11;
     if (fault != "nochange") tcp = offset;
     return fault != "write" && !(fault == "reset" && switches == 2);
   }
@@ -89,6 +90,11 @@ public:
         if (i % 12 == 0) offsetFeedback(t, tcp);
       }
     }
+    if (fault == "delayed" || fault == "preplay_only")
+    {
+      restart_delay = 18;
+      return true;
+    }
     return script = fault != "restore";
   }
   bool playing() override { return script; }
@@ -100,6 +106,7 @@ public:
   {
     t += 0.008;
     Sample sample = point(fixture(), t, angle);
+    if (restart_delay && --restart_delay == 0) script = true;
     sample.playing = script;
     sample.stopped = !script;
     sample.tcp = vector(transform(sample.tcp) * transform(tcp));
@@ -107,7 +114,8 @@ public:
     if (fault == "flange" && starts) sample.speed[5] = 0.7;
     if (fault == "wrench" && starts) { sample.wrench[1] = 200; sample.wrench[5] = 30; }
     feedback(sample);
-    if (++packets % 12 == 0 && fault != "missing")
+    if (++packets % 12 == 0 && fault != "missing" &&
+        !(fault == "preplay_only" && resets && script))
     {
       Six report = tcp;
       if (fault == "wrong" && switches == 1) report[1] = 0.01;
@@ -189,6 +197,21 @@ TEST_F(ForceExecution, RetryReservationAndAllowSlowRestoreAfterConfirmedStop)
   sim.cmd.state = Message::PREPARE;
   sim.send();
   EXPECT_FALSE(gate().reserved);
+}
+
+TEST_F(ForceExecution, RequireOffsetAfterRestoredScriptActuallyPlays)
+{
+  Sim delayed(dir);
+  delayed.fault = "delayed";
+  delayed.run();
+  ASSERT_EQ(Message::SUCCESS, delayed.last.state);
+  Sim missing(dir);
+  missing.fault = "preplay_only";
+  missing.run();
+  EXPECT_EQ(1, missing.resets);
+  EXPECT_EQ(Message::FAILED, missing.last.state);
+  EXPECT_TRUE(Marker("driver", dir).blocked());
+  EXPECT_TRUE(gate().reserved);
 }
 
 TEST_F(ForceExecution, PilotCancellationStopsOrdinaryServoAndCannotRearm)
@@ -299,7 +322,7 @@ TEST_F(ForceExecution, RequireMeasuredBaselineAndPinnedOffsetAndPayload)
 
 TEST_F(ForceExecution, TcpFaultsNeverReleaseReservation)
 {
-  for (auto fault : {"load", "late", "write", "missing", "wrong", "nochange", "stale",
+  for (auto fault : {"load", "slow_load", "late", "late_reset", "write", "missing", "wrong", "nochange", "stale",
                      "drift", "flange", "wrench", "reset", "post"})
   {
     SCOPED_TRACE(fault);
@@ -309,12 +332,52 @@ TEST_F(ForceExecution, TcpFaultsNeverReleaseReservation)
     ASSERT_EQ(Message::FAILED, sim.last.state);
     EXPECT_TRUE(gate().reserved);
     EXPECT_EQ(1, sim.emergency);
-    if (sim.fault != "reset" && sim.fault != "post" && sim.fault != "flange" && sim.fault != "wrench")
+    if (sim.fault != "late_reset" && sim.fault != "reset" && sim.fault != "post" && sim.fault != "flange" && sim.fault != "wrench")
     {
       EXPECT_EQ(0, sim.starts);
     }
     EXPECT_TRUE(Marker("driver", dir).clear());
   }
+}
+
+TEST(ForceTcp, DelayedRealTimeSwitchMustSettleIndependently)
+{
+  auto p = fixture();
+  p.offset[4] = 0.4;
+  TcpTracker tracker;
+  Sample s = point(p, 1);
+  tracker.report(1, 1, Six{}, s);
+  ASSERT_TRUE(tracker.nominal(1, s));
+  tracker.begin(s, p.offset, true);
+  tracker.acknowledged(1);
+  s = point(p, 1.1);
+  tracker.report(s.time, s.time, p.offset, s);
+  ASSERT_TRUE(tracker.toFlange(s, p.linear));  // RT still reports the flange
+  EXPECT_FALSE(tracker.confirmed(s));
+  for (int i = 0; i < 12; ++i)
+  {
+    s = point(p, 1.108 + i * 0.008);
+    s.tcp = vector(transform(s.tcp) * transform(p.offset));
+    ASSERT_TRUE(tracker.toFlange(s, p.linear));
+    EXPECT_LT(transform(s.tcp).translation().norm(), 1e-10);
+    if (i < 10) { EXPECT_FALSE(tracker.confirmed(s)); }
+  }
+  EXPECT_TRUE(tracker.confirmed(s));
+  s = point(p, 1.204);
+  EXPECT_FALSE(tracker.toFlange(s, p.linear));  // frame reversal
+  tracker.report(s.time, s.time, Six{}, s);
+  EXPECT_TRUE(tracker.invalid());
+}
+
+TEST(ForceTcp, OldOrReorderedBaselineCannotAdmit)
+{
+  TcpTracker tracker;
+  Sample s = point(fixture(), 1);
+  tracker.report(1, 1, Six{}, s);
+  EXPECT_FALSE(tracker.nominal(1.26, s));
+  tracker.report(1, 1.01, Six{}, s);
+  tracker.reset();
+  EXPECT_FALSE(tracker.nominal(1.01, s));
 }
 
 TEST_F(ForceExecution, InterruptedTurnCannotReplay)

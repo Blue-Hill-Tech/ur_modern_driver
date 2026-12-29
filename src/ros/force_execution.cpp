@@ -57,7 +57,7 @@ bool Execution::valid()
   const double t = now();
   // Never stretch a live force lease. After a verified stop, synchronous script
   // teardown and restore have separate deadlines and cannot issue force.
-  const bool inactive = phase_ == STOPPING || phase_ == RESTORING;
+  const bool inactive = phase_ == STOPPING || phase_ == RESTORING || phase_ == CONFIRMING;
   return !tcp_.invalid() && tcp_.fresh(t, sample_) && alive() && running_ && !safety_loss_ && !invalid_ && t < deadline_ && (inactive || t < lease_) &&
          std::abs(sample_.receipt - sample_.time - clock_offset_) <= 0.04 &&
          t - sample_.receipt <= 0.04 && sample_.healthy() && (!require_playing_ || sample_.playing);
@@ -265,11 +265,20 @@ void Execution::advance()
     deadline_ = now() + 2.5;
     if (!restore() || !valid()) return fail("RTDE restore failed");
     phase_start_ = now();
+  }
+  else if (phase_ == RESTORING && fresh && active && playing())
+  {
+    // Reupload may return before the new script starts. Only a subsequent
+    // controller report can attest to its TCP. Payload remains a fixture check.
+    if (!valid()) return fail("Lost state while restarting script");
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!sample_.playing) throw std::runtime_error("Script stopped during restart");
+    require_playing_ = true;
+    phase_ = CONFIRMING;
     tcp_.acknowledged(sample_.time);
     still_since_ = 0;
   }
-  else if (phase_ == RESTORING && fresh && active && goal && settled && playing())
+  else if (phase_ == CONFIRMING && fresh && active && goal && settled && playing())
   {
     if (!valid()) return fail("Lost state during restore");
     {
