@@ -19,7 +19,8 @@ public:
   virtual ~Execution() = default;
   void shutdown();
   void state(bool running);
-  void feedback(const Sample& s);
+  void feedback(Sample s);
+  void offsetFeedback(double stamp, const Six& offset);
   void request(const Message::ConstPtr& req);
   void tick();
   void pause();
@@ -34,6 +35,8 @@ protected:
   virtual bool reserve() = 0;
   virtual bool settle() = 0;
   virtual bool arm() = 0;
+  virtual bool setLoad() = 0;
+  virtual bool setTcp(const Six& offset) = 0;
   virtual bool startForce(const Six& frame, const Profile& profile) = 0;
   virtual bool kick() = 0;
   virtual bool stopForce() = 0;
@@ -44,6 +47,7 @@ protected:
   virtual void scriptActive(bool active) = 0;
   virtual void emergencyStop() = 0;
 
+  boost::array<double, 4> payload_{};
   int robot_ = 0;
   std::map<int, Profile> profiles_;
   uint64_t sequence_ = 0;
@@ -51,6 +55,8 @@ protected:
 private:
   void fail(const char* reason);
   void begin();
+  void switchTcp(bool to_basket);
+  void onConsent();
   void stop();
   void advance();
   bool valid();
@@ -61,12 +67,13 @@ private:
   double clock_offset_ = 0;
   double lease_ = 0, deadline_ = 0, broadcast_ = 0, phase_start_ = 0;
   bool attempted_ = false, watchdog_ = false, check_start_ = false;
-  enum Phase { IDLE, PREPARED, DRIVING, BRAKING, STOPPING, RESTORING, FAULT };
+  enum Phase { IDLE, PREPARED, LOAD, SETTING, SWITCHING, DRIVING, BRAKING, UNLOAD, RESETTING, RETURNING, STOPPING, RESTORING, FAULT };
   Phase phase_ = IDLE;
 
   // The RT and secondary consumers never wait for vendor calls or ROS publication.
   std::mutex mutex_;
   Sample sample_;
+  TcpTracker tcp_;
   Monitor monitor_;
   Monitor::Result result_ = Monitor::MOVING;
   double still_since_ = 0;

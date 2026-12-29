@@ -11,7 +11,13 @@ void Execution::state(bool running)
   if (!running) safety_loss_ = true;
 }
 
-void Execution::feedback(const Sample& s)
+void Execution::offsetFeedback(double stamp, const Six& offset)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  tcp_.report(stamp, now(), offset, sample_);
+}
+
+void Execution::feedback(Sample s)
 {
   std::lock_guard<std::mutex> lock(mutex_);
   const double elapsed = s.time - sample_.time;
@@ -23,6 +29,7 @@ void Execution::feedback(const Sample& s)
   }
   if (watching_)
   {
+    if (!tcp_.toFlange(s, profile_.linear)) invalid_ = true;
     result_ = monitor_.observe(s, braking_);
     if (result_ == Monitor::VIOLATION) invalid_ = true;
   }
@@ -33,8 +40,9 @@ void Execution::feedback(const Sample& s)
 
 bool Execution::allowTrajectory(const Six& q)
 {
-  if (!check_start_) return true;
   std::lock_guard<std::mutex> lock(mutex_);
+  if (phase_ != IDLE || !tcp_.nominal(now(), sample_) || now() - sample_.receipt > 0.04) return false;
+  if (!check_start_) return true;
   if (!running_ || !sample_.healthy() || !sample_.stationary() || !sample_.playing ||
       now() - sample_.receipt > 0.04) return false;
   for (size_t i = 0; i < 6; ++i)
@@ -50,7 +58,7 @@ bool Execution::valid()
   // Never stretch a live force lease. After a verified stop, synchronous script
   // teardown and restore have separate deadlines and cannot issue force.
   const bool inactive = phase_ == STOPPING || phase_ == RESTORING;
-  return alive() && running_ && !safety_loss_ && !invalid_ && t < deadline_ && (inactive || t < lease_) &&
+  return !tcp_.invalid() && tcp_.fresh(t, sample_) && alive() && running_ && !safety_loss_ && !invalid_ && t < deadline_ && (inactive || t < lease_) &&
          std::abs(sample_.receipt - sample_.time - clock_offset_) <= 0.04 &&
          t - sample_.receipt <= 0.04 && sample_.healthy() && (!require_playing_ || sample_.playing);
 }
@@ -68,9 +76,15 @@ void Execution::request(const Message::ConstPtr& req)
       req->action_id <= 0 || req->action_id > INT32_MAX || phase_ == FAULT) return;
   if (phase_ == IDLE)
   {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!tcp_.nominal(now(), sample_) || now() - sample_.receipt > 0.04) return;
+      tcp_.reset();
+    }
     auto p = profiles_.find(req->action_id);
     if (req->state != Message::PREPARE || req->session == reply_.session || p == profiles_.end() || p->second.name != req->profile ||
         req->torque != p->second.torque || req->timeout != p->second.timeout || req->release != p->second.release ||
+        req->payload != payload_ || !std::equal(req->tcp_offset.begin(), req->tcp_offset.end(), p->second.offset.begin()) ||
         !running_ || !reserve()) return;
     phase_ = PREPARED;
     profile_ = p->second;
@@ -97,45 +111,104 @@ void Execution::request(const Message::ConstPtr& req)
   }
   if (req->session != reply_.session || req->action_id != reply_.action_id || req->profile != reply_.profile) return;
   if (req->state == Message::CANCEL) return fail("Cancelled");
-  if (req->torque != profile_.torque || req->timeout != profile_.timeout || req->release != profile_.release)
+  if (req->tcp_offset != reply_.tcp_offset || req->payload != payload_ ||
+      req->torque != profile_.torque || req->timeout != profile_.timeout || req->release != profile_.release)
     return fail("Profile changed during turn");
   if (req->state != Message::CONSENT || req->challenge != reply_.challenge) return;
   try
   {
     if (!valid()) return fail("Late or unsafe consent");
     lease_ = now() + 0.1;
-    if (phase_ == PREPARED)
-    {
-      bool settled;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        settled = still_since_ > 0 && now() - still_since_ >= 0.08;
-      }
-      if (settled) begin();
-    }
+    onConsent();
     if (phase_ != FAULT)
-      respond(phase_ == PREPARED ? Message::READY : phase_ == DRIVING ? Message::ACTIVE : Message::VERIFYING);
+      respond(phase_ < DRIVING ? Message::READY : phase_ == DRIVING ? Message::ACTIVE : Message::VERIFYING);
   }
-  catch (...) { fail("Force start exception"); }
+  catch (...) { fail("Force or TCP command exception"); }
+}
+
+void Execution::onConsent()
+{
+  bool settled, confirmed;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    settled = still_since_ > 0 && now() - still_since_ >= 0.08;
+    confirmed = tcp_.confirmed(sample_);
+  }
+  if (phase_ == PREPARED && settled)
+  {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!monitor_.enter(profile_, sample_)) throw std::runtime_error("Unqualified entry pose");
+      watching_ = true;
+      braking_ = false;
+      result_ = Monitor::MOVING;
+    }
+    watchdog_ = true;
+    if (!valid() || !arm() || !valid() || !kick() || !valid()) return fail("Watchdog setup failed");
+    phase_ = LOAD;
+    deadline_ = now() + 1;
+  }
+  else if (phase_ == LOAD || phase_ == UNLOAD)
+  {
+    if (!settled || !kick() || !valid() || !setLoad() || !valid() || !kick() || !valid())
+      return fail("Fixed tool payload unconfirmed");
+    phase_ = phase_ == LOAD ? SETTING : RESETTING;
+  }
+  else if (phase_ == SETTING || phase_ == RESETTING)
+  {
+    if (!settled) return fail("Motion before TCP change");
+    switchTcp(phase_ == SETTING);
+  }
+  else if (phase_ == SWITCHING && settled && confirmed)
+    begin();
+  else if (phase_ == RETURNING && settled && confirmed)
+  {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (result_ != Monitor::GOAL || !sample_.stationary() || !tcp_.confirmed(sample_))
+        throw std::runtime_error("Unverified return to flange");
+      tcp_.finish();
+      require_playing_ = false;
+    }
+    if (!valid()) return fail("Lost authority before teardown");
+    phase_ = STOPPING;
+    deadline_ = now() + 2.5;
+    stopScript();
+    scriptActive(false);
+    phase_start_ = now();
+  }
+}
+
+void Execution::switchTcp(bool to_basket)
+{
+  if (!kick() || !valid()) return fail("Watchdog before TCP change");
+  Six target;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!sample_.stationary() || (to_basket ? !monitor_.enter(profile_, sample_) : result_ != Monitor::GOAL))
+      throw std::runtime_error("Arm moved before TCP change");
+    tcp_.begin(sample_, profile_.offset, to_basket);
+    target = to_basket ? profile_.offset : tcp_.original();
+  }
+  if (!valid() || !setTcp(target) || !valid()) return fail("TCP command unconfirmed");
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    tcp_.acknowledged(sample_.time);
+    still_since_ = 0;
+  }
+  if (!kick() || !valid()) return fail("Watchdog after TCP change");
+  phase_ = to_basket ? SWITCHING : RETURNING;
 }
 
 void Execution::begin()
 {
   Six frame;
+  if (!kick() || !valid()) return fail("Watchdog before force");
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!monitor_.enter(profile_, sample_)) throw std::runtime_error("Unqualified entry pose");
-    frame = vector(monitor_.frame());
-    watching_ = true;
-    braking_ = false;
-    result_ = Monitor::MOVING;
-  }
-  if (!valid()) return fail("State changed before setup");
-  watchdog_ = true;
-  if (!arm() || !valid() || !kick() || !valid()) return fail("Watchdog setup failed");
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!monitor_.enter(profile_, sample_)) throw std::runtime_error("Moved during setup");
+    if (!tcp_.confirmed(sample_) || !monitor_.enter(profile_, sample_))
+      throw std::runtime_error("Unqualified basket TCP");
+    tcp_.finish();
     frame = vector(monitor_.frame());
   }
   if (!valid()) return fail("State changed during setup");
@@ -176,20 +249,13 @@ void Execution::advance()
     fresh = sample_.receipt > phase_start_;
   }
   if (phase_ == DRIVING && goal) return stop();
-  if (phase_ == DRIVING || phase_ == BRAKING)
+  if (phase_ >= LOAD && phase_ <= RETURNING)
   {
     if (!kick() || !valid()) return fail("Watchdog failure");
     if (phase_ == BRAKING && settled && goal)
     {
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        require_playing_ = false;
-      }
-      phase_ = STOPPING;
-      deadline_ = now() + 2.5;
-      stopScript();
-      scriptActive(false);
-      phase_start_ = now();
+      phase_ = UNLOAD;
+      deadline_ = now() + 1;
     }
   }
   else if (phase_ == STOPPING && fresh && off)
@@ -199,13 +265,17 @@ void Execution::advance()
     deadline_ = now() + 2.5;
     if (!restore() || !valid()) return fail("RTDE restore failed");
     phase_start_ = now();
+    std::lock_guard<std::mutex> lock(mutex_);
+    tcp_.acknowledged(sample_.time);
+    still_since_ = 0;
   }
   else if (phase_ == RESTORING && fresh && active && goal && settled && playing())
   {
     if (!valid()) return fail("Lost state during restore");
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      if (invalid_ || result_ != Monitor::GOAL || !sample_.stationary() || !sample_.playing)
+      if (!tcp_.confirmed(sample_)) return;
+      if (!tcp_.nominal(now(), sample_) || invalid_ || result_ != Monitor::GOAL || !sample_.stationary() || !sample_.playing)
         throw std::runtime_error("Final turn check failed");
       watching_ = false;
       require_playing_ = false;
@@ -226,6 +296,10 @@ void Execution::tick()
   if (phase_ == IDLE)
   {
     if (now() < broadcast_) return;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!tcp_.nominal(now(), sample_) || now() - sample_.receipt > 0.04) return;
+    }
     broadcast_ = now() + 0.25;
     for (const auto& item : profiles_)
     {
@@ -234,6 +308,8 @@ void Execution::tick()
       ready.robot_id = robot_;
       ready.action_id = item.first;
       ready.profile = item.second.name;
+      ready.payload = payload_;
+      std::copy(item.second.offset.begin(), item.second.offset.end(), ready.tcp_offset.begin());
       ready.torque = item.second.torque;
       ready.timeout = item.second.timeout;
       ready.release = item.second.release;
@@ -266,7 +342,7 @@ void Execution::fail(const char* reason)
     try { stopScript(); } catch (...) { std::fputs("Script stop threw\n", stderr); }
   }
   scriptActive(false);
-  reply_.reason = reason;
+  reply_.reason = std::string(reason) + ". Inspect TCP, payload and arm before manual recovery";
   respond(Message::FAILED);
 }
 

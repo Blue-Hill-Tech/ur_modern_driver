@@ -97,6 +97,16 @@ Session::Session(ActionServer& server, RTDETrajectoryFollower& follower, URScrip
       throw std::invalid_argument("Force profile exceeds wrist planning limits");
     if (!profiles_.emplace(p.action, p).second) throw std::invalid_argument("Duplicate force profile");
   }
+  if (profiles_.size() != 2 || profiles_.begin()->second.release == profiles_.rbegin()->second.release ||
+      profiles_.begin()->second.offset != profiles_.rbegin()->second.offset)
+    throw std::invalid_argument("Both turns require the same qualified TCP");
+  XmlRpc::XmlRpcValue load;
+  if (!ros::param::get("~force_payload", load) || load.getType() != XmlRpc::XmlRpcValue::TypeArray ||
+      load.size() != 4) throw std::invalid_argument("Missing fixed force payload");
+  for (int i = 0; i < 4; ++i) payload_[i] = number(load[i]);
+  const double cog = Eigen::Vector3d(payload_[1], payload_[2], payload_[3]).norm();
+  if (!(payload_[0] > 0 && payload_[0] <= 3 && cog > 0 && cog <= 0.4))
+    throw std::invalid_argument("Invalid fixed force payload");
   sequence_ = ros::WallTime::now().toNSec();
   server_.stop_pilot_trajectory = [this] { stopPilotTrajectory(); };
   server_.allow_after_force = [this](const Six& q) { return allowTrajectory(q); };
@@ -134,6 +144,16 @@ bool Session::arm()
 {
   auto& control = *follower_.get_control_interface();
   return control.isConnected() && control.isProgramRunning() && control.setWatchdog(10);
+}
+
+bool Session::setLoad()
+{
+  return follower_.get_control_interface()->setPayload(payload_[0], {payload_[1], payload_[2], payload_[3]});
+}
+
+bool Session::setTcp(const Six& offset)
+{
+  return follower_.get_control_interface()->setTcp(std::vector<double>(offset.begin(), offset.end()));
 }
 
 bool Session::startForce(const Six& frame, const Profile& p)

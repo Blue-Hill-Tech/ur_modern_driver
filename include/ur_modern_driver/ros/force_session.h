@@ -36,6 +36,8 @@ private:
   bool reserve() override;
   bool settle() override;
   bool arm() override;
+  bool setLoad() override;
+  bool setTcp(const Six& offset) override;
   bool startForce(const Six& frame, const Profile& profile) override;
   bool kick() override;
   bool stopForce() override;

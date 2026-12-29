@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdlib>
+#include <atomic>
 #include <cerrno>
 #include <string>
 #include <set>
@@ -40,7 +41,7 @@ public:
 struct Interlock
 {
   bool enabled = false;
-  bool reserved = false;
+  std::atomic<bool> reserved{false};
   std::set<int> hold_outputs;
   bool allowDigital(int pin, double value) const
   {

@@ -14,6 +14,9 @@ public:
   {
     robot_ = 1;
     profiles_[123] = fixture();
+    payload_ = {{1, 0, 0, 0.09}};
+    cmd.payload = payload_;
+    cmd.tcp_offset[0] = 0.1;
     cmd.robot_id = 1;
     cmd.action_id = 123;
     cmd.profile = "synthetic";
@@ -23,6 +26,7 @@ public:
     cmd.state = Message::PREPARE;
     state(true);
     feedback(point(fixture(), t));
+    offsetFeedback(t, Six{});
   }
   Message last, cmd;
   std::string fault;
@@ -41,8 +45,27 @@ public:
     return fault != "settle";
   }
   bool arm() override { return fault != "watchdog"; }
-  bool startForce(const Six&, const Profile&) override
+  int loads = 0, switches = 0, packets = 0;
+  Six tcp{};
+  bool setLoad() override
   {
+    EXPECT_EQ(loads, switches);
+    ++loads;
+    return fault != "load";
+  }
+  bool setTcp(const Six& offset) override
+  {
+    ++switches;
+    EXPECT_EQ(loads, switches);
+    EXPECT_EQ(switches == 1 ? fixture().offset : Six{}, offset);
+    if (fault == "late") t += 0.11;
+    if (fault != "nochange") tcp = offset;
+    return fault != "write" && !(fault == "reset" && switches == 2);
+  }
+  bool startForce(const Six& frame, const Profile&) override
+  {
+    EXPECT_EQ(fixture().offset, frame);
+    EXPECT_EQ(1, switches);
     ++starts;
     if (fault == "throw") throw std::runtime_error("start");
     return fault != "start";
@@ -63,6 +86,7 @@ public:
         s.playing = false;
         s.stopped = true;
         feedback(s);
+        if (i % 12 == 0) offsetFeedback(t, tcp);
       }
     }
     return script = fault != "restore";
@@ -78,7 +102,18 @@ public:
     Sample sample = point(fixture(), t, angle);
     sample.playing = script;
     sample.stopped = !script;
+    sample.tcp = vector(transform(sample.tcp) * transform(tcp));
+    if (fault == "drift" && switches) sample.q[3] = 0.01;
+    if (fault == "flange" && starts) sample.speed[5] = 0.7;
+    if (fault == "wrench" && starts) { sample.wrench[1] = 200; sample.wrench[5] = 30; }
     feedback(sample);
+    if (++packets % 12 == 0 && fault != "missing")
+    {
+      Six report = tcp;
+      if (fault == "wrong" && switches == 1) report[1] = 0.01;
+      if (fault == "post" && resets) report = fixture().offset;
+      offsetFeedback(fault == "stale" ? t - 0.3 : t, report);
+    }
     if (consent)
     {
       cmd.state = Message::CONSENT;
@@ -90,8 +125,8 @@ public:
   void run()
   {
     send();
-    for (int i = 1; i < 90 && last.state != Message::FAILED && last.state != Message::SUCCESS; ++i)
-      step(std::min(0.03, std::max(0., (i - 15) * 0.002)));
+    for (int i = 1; i < 180 && last.state != Message::FAILED && last.state != Message::SUCCESS; ++i)
+      step(std::min(0.03, std::max(0., (i - 34) * 0.002)));
   }
 };
 
@@ -130,6 +165,8 @@ TEST_F(ForceExecution, ReservationConsentAndCleanHandoff)
   EXPECT_EQ(1, sim.starts);
   EXPECT_EQ(1, sim.stops);
   EXPECT_GT(sim.kicks, 0);
+  EXPECT_EQ(2, sim.switches);
+  EXPECT_EQ(Six{}, sim.tcp);
   EXPECT_EQ(1, sim.resets);
   EXPECT_TRUE(sim.active);
   EXPECT_FALSE(gate().reserved);
@@ -243,6 +280,43 @@ TEST_F(ForceExecution, AnyUncertainResultInhibits)
   }
 }
 
+TEST_F(ForceExecution, RequireMeasuredBaselineAndPinnedOffsetAndPayload)
+{
+  Sim sim(dir);
+  sim.cmd.tcp_offset[0] += 0.001;
+  sim.send();
+  sim.cmd.tcp_offset[0] = 0.1;
+  sim.cmd.payload[0] += 0.1;
+  sim.send();
+  sim.cmd.payload[0] = 1;
+  sim.t += 0.008;
+  sim.offsetFeedback(sim.t, fixture().offset);
+  sim.send();
+  EXPECT_FALSE(gate().reserved);
+  EXPECT_FALSE(sim.allowTrajectory(fixture().joints));
+  EXPECT_EQ(0, sim.settles);
+}
+
+TEST_F(ForceExecution, TcpFaultsNeverReleaseReservation)
+{
+  for (auto fault : {"load", "late", "write", "missing", "wrong", "nochange", "stale",
+                     "drift", "flange", "wrench", "reset", "post"})
+  {
+    SCOPED_TRACE(fault);
+    Sim sim(dir);
+    sim.fault = fault;
+    sim.run();
+    ASSERT_EQ(Message::FAILED, sim.last.state);
+    EXPECT_TRUE(gate().reserved);
+    EXPECT_EQ(1, sim.emergency);
+    if (sim.fault != "reset" && sim.fault != "post" && sim.fault != "flange" && sim.fault != "wrench")
+    {
+      EXPECT_EQ(0, sim.starts);
+    }
+    EXPECT_TRUE(Marker("driver", dir).clear());
+  }
+}
+
 TEST_F(ForceExecution, InterruptedTurnCannotReplay)
 {
   for (int reason = 0; reason < 7; ++reason)
@@ -250,7 +324,7 @@ TEST_F(ForceExecution, InterruptedTurnCannotReplay)
     SCOPED_TRACE(reason);
     Sim sim(dir);
     sim.send();
-    for (int i = 0; i < 14; ++i) sim.step();
+    for (int i = 0; i < 32; ++i) sim.step();
     ASSERT_EQ(Message::ACTIVE, sim.last.state);
     switch (reason)
     {

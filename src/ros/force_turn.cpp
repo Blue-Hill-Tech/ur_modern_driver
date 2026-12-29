@@ -83,6 +83,95 @@ bool Sample::stationary() const
   return within(qd, 0.01) && within(speed, 0.005);
 }
 
+namespace
+{
+bool nearPose(const Six& a, const Six& b, double metres, double radians)
+{
+  if (!within(a, 6.3) || !within(b, 6.3)) return false;
+  const Pose delta = transform(a).inverse() * transform(b);
+  return delta.translation().norm() <= metres && Eigen::AngleAxisd(delta.linear()).angle() <= radians;
+}
+
+bool zeroTcp(const Six& a)
+{
+  return nearPose(a, Six{}, 1e-8, 1e-8);
+}
+}
+
+void TcpTracker::report(double stamp, double receipt, const Six& offset, const Sample& last)
+{
+  if (!(stamp > 0 && stamp > stamp_ && stamp - last.time <= 0.04 && last.time - stamp <= 0.04) ||
+      (stamp_ > 0 && (stamp - stamp_ > 0.25 || receipt - receipt_ > 0.25)))
+    invalid_ = true;
+  stamp_ = stamp;
+  receipt_ = receipt;
+  offset_ = offset;
+  const bool zero = zeroTcp(offset);
+  const bool basket = nearPose(offset, basket_, 1e-5, 1e-4);
+  if (target_ ? basket : zero) secondary_new_ = true;
+  else if (!switching_ || secondary_new_ || !(target_ ? zero : basket)) invalid_ = true;
+}
+
+bool TcpTracker::fresh(double now, const Sample& last) const
+{
+  return stamp_ > 0 && now - receipt_ <= 0.25 && last.time - stamp_ <= 0.25 &&
+         stamp_ - last.time <= 0.04;
+}
+
+bool TcpTracker::nominal(double now, const Sample& last) const
+{
+  return !switching_ && !target_ && fresh(now, last) && zeroTcp(offset_);
+}
+
+void TcpTracker::begin(const Sample& flange, const Six& basket, bool to_basket)
+{
+  if (to_basket) original_ = offset_;
+  basket_ = basket;
+  anchor_ = flange;
+  target_ = to_basket;
+  switching_ = true;
+  rt_new_ = secondary_new_ = false;
+  ack_ = 0;
+}
+
+void TcpTracker::acknowledged(double stamp) { ack_ = std::max(stamp, stamp_); }
+
+bool TcpTracker::confirmed(const Sample& flange) const
+{
+  return !invalid_ && ack_ > 0 && rt_new_ && secondary_new_ && stamp_ > ack_ && flange.time > ack_;
+}
+
+bool TcpTracker::toFlange(Sample& s, double linear)
+{
+  if (!s.healthy()) return false;
+  const Pose tcp = transform(s.tcp);
+  const Pose flange = tcp * transform(basket_).inverse();
+  bool changed = target_;
+  if (switching_)
+  {
+    if (!s.stationary()) return false;
+    for (size_t i = 0; i < 6; ++i)
+      if (std::abs(s.q[i] - anchor_.q[i]) > 0.002) return false;
+    const bool nominal_pose = nearPose(s.tcp, anchor_.tcp, 0.0005, 0.002);
+    const bool basket_pose = nearPose(vector(flange), anchor_.tcp, 0.0005, 0.002);
+    if (nominal_pose == basket_pose) return false;
+    changed = basket_pose;
+    if (changed == target_) rt_new_ = true;
+    else if (rt_new_) return false;
+  }
+  if (changed)
+  {
+    // Positions, twist and wrench are all expressed in controller base axes.
+    const Eigen::Vector3d r = tcp.translation() - flange.translation();
+    const Eigen::Map<const Eigen::Vector3d> v(s.speed.data()), omega(s.speed.data() + 3);
+    const Eigen::Map<const Eigen::Vector3d> f(s.wrench.data()), torque(s.wrench.data() + 3);
+    if ((v - omega.cross(r)).norm() > linear || (torque + r.cross(f)).cwiseAbs().maxCoeff() > 40)
+      return false;
+    s.tcp = vector(flange);
+  }
+  return true;
+}
+
 bool Monitor::enter(const Profile& p, const Sample& s)
 {
   if (!p.valid() || !s.healthy() || !s.playing || !s.stationary() ||

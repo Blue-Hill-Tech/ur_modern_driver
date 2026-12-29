@@ -292,6 +292,10 @@ int main(int argc, char **argv)
 
   // Message packets
   auto state_parser = factory.getStateParser();
+  if (force)
+    state_parser->tcp_offset = [&force](double stamp, const force_turn::Six& offset) {
+      force->offsetFeedback(stamp, offset);
+    };
   URStream state_stream(args.host, UR_SECONDARY_PORT);
   URProducer<StatePacket> state_prod(state_stream, *state_parser);
   MBPublisher state_pub;

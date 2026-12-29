@@ -33,6 +33,32 @@ struct Sample
 Pose transform(const Six& tcp);
 Six vector(const Pose& pose);
 
+// The two streams are asynchronous. Only RT observations select the frame
+// for an individual sample. Secondary offset reports independently confirm it.
+class TcpTracker
+{
+public:
+  void report(double stamp, double receipt, const Six& offset, const Sample& last);
+  bool fresh(double now, const Sample& last) const;
+  bool nominal(double now, const Sample& last) const;
+  void begin(const Sample& flange, const Six& basket, bool to_basket);
+  void acknowledged(double stamp);
+  bool confirmed(const Sample& flange) const;
+  void finish() { switching_ = false; }
+  bool toFlange(Sample& s, double linear);
+
+private:
+  Six original_{}, basket_{}, offset_{};
+  Sample anchor_;
+  double stamp_ = 0, receipt_ = 0, ack_ = 0;
+  bool switching_ = false, target_ = false, rt_new_ = false, secondary_new_ = false;
+  bool invalid_ = false;
+public:
+  const Six& original() const { return original_; }
+  bool invalid() const { return invalid_; }
+  void reset() { invalid_ = false; }
+};
+
 class Monitor
 {
 public:

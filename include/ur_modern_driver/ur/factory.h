@@ -104,20 +104,20 @@ public:
       return std::unique_ptr<URCommander>(new URCommander_V3_3(stream));
   }
 
-  std::unique_ptr<URParser<StatePacket>> getStateParser()
+  std::unique_ptr<StateParserBase> getStateParser()
   {
     if (major_version_ == 1)
     {
-      return std::unique_ptr<URParser<StatePacket>>(new URStateParser_V1_X);
+      return std::unique_ptr<StateParserBase>(new URStateParser_V1_X);
     }
     else
     {
       if (minor_version_ < 3)
-        return std::unique_ptr<URParser<StatePacket>>(new URStateParser_V3_0__1);
+        return std::unique_ptr<StateParserBase>(new URStateParser_V3_0__1);
       else if (minor_version_ < 5)
-        return std::unique_ptr<URParser<StatePacket>>(new URStateParser_V3_2);
+        return std::unique_ptr<StateParserBase>(new URStateParser_V3_2);
       else
-        return std::unique_ptr<URParser<StatePacket>>(new URStateParser_V3_5);
+        return std::unique_ptr<StateParserBase>(new URStateParser_V3_5);
     }
   }
 

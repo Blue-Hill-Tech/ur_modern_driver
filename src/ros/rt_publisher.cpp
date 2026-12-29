@@ -17,6 +17,7 @@
  */
 
 #include "ur_modern_driver/ros/rt_publisher.h"
+#include "ur_modern_driver/ros/force_interlock.h"
 
 bool RTPublisher::publishJoints(RTShared& packet, Time& t)
 {
@@ -115,6 +116,9 @@ bool RTPublisher::publishTemperature(RTShared& packet, Time& t)
 bool RTPublisher::publish(RTShared& packet)
 {
   Time time = Time::now();
+  // Do not publish a moving reference point under the ordinary tool frames.
+  if (force_turn::gate().reserved)
+    return (temp_only_ || publishJoints(packet, time)) && publishTemperature(packet, time);
   bool res = true;
   if (!temp_only_)
   {

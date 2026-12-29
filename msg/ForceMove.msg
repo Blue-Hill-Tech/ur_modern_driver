@@ -14,6 +14,9 @@ int64 action_id
 string profile
 float64 torque
 float64 timeout
+# Flange to basket [m, rotation vector] and fixed [kg, flange CoG metres].
+float64[6] tcp_offset
+float64[4] payload
 bool release
 string session
 uint64 challenge

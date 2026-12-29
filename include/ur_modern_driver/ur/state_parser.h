@@ -18,6 +18,8 @@
 
 #pragma once
 #include <vector>
+#include <functional>
+#include <array>
 #include "ur_modern_driver/bin_parser.h"
 #include "ur_modern_driver/log.h"
 #include "ur_modern_driver/pipeline.h"
@@ -26,8 +28,16 @@
 #include "ur_modern_driver/ur/robot_mode.h"
 #include "ur_modern_driver/ur/state.h"
 
+class StateParserBase : public URParser<StatePacket>
+{
+public:
+  virtual ~StateParserBase() = default;
+  // Invoked only for the opt-in turn monitor. One timestamp per whole packet.
+  std::function<void(double, const std::array<double, 6>&)> tcp_offset;
+};
+
 template <typename RMD, typename MBD>
-class URStateParser : public URParser<StatePacket>
+class URStateParser : public StateParserBase
 {
 private:
   StatePacket* from_type(package_type type)
@@ -46,6 +56,7 @@ private:
 public:
   bool parse(BinParser& bp, std::vector<std::unique_ptr<StatePacket>>& results)
   {
+    if (!bp.checkSize(5)) return false;
     int32_t packet_size;
     message_type type;
     bp.parse(packet_size);
@@ -63,6 +74,9 @@ public:
       return true;
     }
 
+    uint64_t stamp = 0;
+    std::array<double, 6> offset{};
+    bool cartesian = false, malformed = false;
     while (!bp.empty())
     {
       if (!bp.checkSize(sizeof(uint32_t)))
@@ -71,7 +85,7 @@ public:
         return false;
       }
       uint32_t sub_size = bp.peek<uint32_t>();
-      if (!bp.checkSize(static_cast<size_t>(sub_size)))
+      if (sub_size < 5 || !bp.checkSize(static_cast<size_t>(sub_size)))
       {
         LOG_WARN("Invalid sub-package size of %" PRIu32 " received!", sub_size);
         return false;
@@ -83,6 +97,21 @@ public:
       package_type type;
       sbp.parse(type);
 
+      if (tcp_offset && type == package_type::ROBOT_MODE_DATA && sbp.checkSize(8))
+      {
+        if (stamp) malformed = true;
+        stamp = sbp.peek<uint64_t>();
+      }
+      if (tcp_offset && type == package_type::CARTESIAN_INFO)
+      {
+        if (cartesian || !sbp.checkSize(12 * sizeof(double))) malformed = true;
+        else
+        {
+          sbp.consume(6 * sizeof(double));  // base to active TCP
+          sbp.parse(offset);                // flange to active TCP
+          cartesian = true;
+        }
+      }
       std::unique_ptr<StatePacket> packet(from_type(type));
 
       if (packet == nullptr)
@@ -107,6 +136,7 @@ public:
       }
     }
 
+    if (tcp_offset) tcp_offset(cartesian && !malformed ? stamp * 1e-6 : 0, offset);
     return true;
   }
 };
