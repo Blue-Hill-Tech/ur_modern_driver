@@ -215,8 +215,9 @@ bool Monitor::progressing() const
   for (double window : {0.1, 0.04})
   {
     size_t i = count_;
-    while (i && last_.time - history_[(i-1) % history_.size()].first < window) --i;
-    if (!i) return false;
+    const size_t oldest = count_ > history_.size() ? count_ - history_.size() : 0;
+    while (i > oldest && last_.time - history_[(i-1) % history_.size()].first < window) --i;
+    if (i == oldest) return false;
     const auto& previous = history_[(i-1) % history_.size()];
     if (last_angle_ - previous.second < p_.progress * (last_.time - previous.first) / 0.1)
       return false;

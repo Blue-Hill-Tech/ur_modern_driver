@@ -182,6 +182,45 @@ TEST(ForceInterlock, CanStopOtherOutputsWithoutReleasingTool)
   EXPECT_TRUE(lock.allowDigital(5, 0));
 }
 
+TEST_F(ForceExecution, RetainedMarkerAlsoBlocksDisabledRestartAndToolWrites)
+{
+  for (const std::string owner : {"pilot", "application", "driver"})
+  {
+    Marker marker(owner, dir);
+    ASSERT_FALSE(restartBlocked(dir));
+    ASSERT_TRUE(marker.claim());
+    EXPECT_TRUE(restartBlocked(dir));
+    Interlock commands;
+    EXPECT_FALSE(commands.allowToolChange(dir));
+    commands.enabled = true;
+    EXPECT_FALSE(commands.allowToolChange(dir));
+    EXPECT_FALSE(commands.tool_changed);
+    EXPECT_TRUE(marker.clear());
+    EXPECT_TRUE(commands.allowToolChange(dir));
+    EXPECT_TRUE(commands.tool_changed);
+  }
+}
+
+TEST_F(ForceExecution, AdmissionProbesWithoutMotionAndRejectsChangedTool)
+{
+  Sim sim(dir);
+  sim.cmd.state = Message::CHECK;
+  sim.send();
+  EXPECT_EQ(Message::CLEAR, sim.last.state);
+  EXPECT_EQ(sim.cmd.session, sim.last.session);
+  EXPECT_FALSE(gate().reserved);
+  sim.last = Message();
+  gate().tool_changed = true;
+  sim.send();
+  EXPECT_NE(Message::CLEAR, sim.last.state);
+  sim.cmd.state = Message::PREPARE;
+  sim.send();
+  EXPECT_FALSE(gate().reserved);
+  EXPECT_EQ(0, sim.settles);
+  EXPECT_EQ(0, sim.starts);
+  gate().tool_changed = false;
+}
+
 TEST_F(ForceExecution, ReservationConsentAndCleanHandoff)
 {
   Sim sim(dir);

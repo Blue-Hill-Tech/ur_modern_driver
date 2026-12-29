@@ -37,14 +37,20 @@ public:
   bool clear() const { return unlink(path_.c_str()) == 0 && syncDir(); }
 };
 
+// Persistent even when a restart has reverted to the disabled defaults.
+inline bool restartBlocked(const std::string& dir = Marker::home())
+{
+  return Marker("pilot", dir).blocked() || Marker("driver", dir).blocked() || Marker("application", dir).blocked();
+}
+
 // Only the driver's single ROS callback thread arbitrates command ownership.
 struct Interlock
 {
   bool enabled = false;
   bool tool_changed = false;
-  bool allowToolChange()
+  bool allowToolChange(const std::string& dir = Marker::home())
   {
-    if (blocked() || (enabled && Marker("pilot").blocked())) return false;
+    if (reserved || restartBlocked(dir)) return false;
     if (enabled) tool_changed = true;
     return true;
   }

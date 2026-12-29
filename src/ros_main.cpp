@@ -155,8 +155,7 @@ int main(int argc, char **argv)
     return EXIT_FAILURE;
   }
 
-  if (force_turn::Marker("driver").blocked() || force_turn::Marker("application").blocked() ||
-      force_turn::Marker("pilot").blocked())
+  if (force_turn::restartBlocked())
   {
     LOG_FATAL("Unreconciled force motion. Inspect robot before supervised restart.");
     return EXIT_FAILURE;

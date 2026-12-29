@@ -248,8 +248,9 @@ void Execution::changeStage()
   const double limit = stage_end_ + 0.04;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (result_ == Monitor::GOAL) return;  // stop on next tick
-    if (monitor_.dwelling())
+    // A goal arriving during the watchdog call must not be followed by
+    // another torque increment, even if the next sample slips.
+    if (result_ == Monitor::GOAL || monitor_.dwelling())
     {
       finish_dwell_ = true;
       return;
